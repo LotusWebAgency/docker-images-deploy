@@ -49,13 +49,9 @@ version_command() {
     docker run --rm --network none --entrypoint docker "$IMAGE" --version | sed -E 's/^Docker version ([0-9.]+).*/\1/'
 }
 docker_version="$(version_command)"
-docker_major="${docker_version%%.*}"
 
 check "version-command prints the docker-cli version ($docker_version)" \
     bash -c '[[ "$1" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]' _ "$docker_version"
-if [ -f .github/workflows/ci.yml ]; then
-    check "ci.yml publishes the major tag $docker_major" grep -qE "value=${docker_major}\$" .github/workflows/ci.yml
-fi
 
 check "docker client" tool sh -c "docker --version | grep -F 'Docker version $docker_version'"
 check "docker buildx plugin" tool docker buildx version
@@ -197,42 +193,47 @@ find . -exec stat -c '%a %F %n' {} + | sort
 SCRIPT
 SERVER_MANIFEST='cd /data && find . -type f -exec sha256sum {} + | sort -k2; find . -exec stat -c "%a %F %n" {} + | sort'
 
-t_server_user() { [ "$(docker exec dsrv id -u rsync):$(docker exec dsrv id -g rsync)" = "$RSYNC_TEST_UID:$RSYNC_TEST_UID" ]; }
-t_session_uid() { [ "$(client dsrv "$IMAGE" sh -c "$LOGIN"'; ssh -o BatchMode=yes rsync@127.0.0.1 id -u')" = "$RSYNC_TEST_UID" ]; }
-t_owner() { [ "$(docker exec dsrv sh -c 'find /data -exec stat -c "%u:%g" {} + | sort -u')" = "$RSYNC_TEST_UID:$RSYNC_TEST_UID" ]; }
+t_server_user() { [ "$(docker exec dsrv-$$ id -u rsync):$(docker exec dsrv-$$ id -g rsync)" = "$RSYNC_TEST_UID:$RSYNC_TEST_UID" ]; }
+t_session_uid() { [ "$(client dsrv-$$ "$IMAGE" sh -c "$LOGIN"'; ssh -o BatchMode=yes rsync@127.0.0.1 id -u')" = "$RSYNC_TEST_UID" ]; }
+t_owner() { [ "$(docker exec dsrv-$$ sh -c 'find /data -exec stat -c "%u:%g" {} + | sort -u')" = "$RSYNC_TEST_UID:$RSYNC_TEST_UID" ]; }
 t_manifest() {
     local want got
     want="$(printf '%s\n' "$client_manifest" | sed '1{/^$/d}')"
-    got="$(docker exec dsrv sh -c "$SERVER_MANIFEST")"
+    got="$(docker exec dsrv-$$ sh -c "$SERVER_MANIFEST")"
     [ -n "$got" ] && [ "$want" = "$got" ]
 }
 t_delete() {
-    docker exec dsrv sh -c 'echo stale > /data/stale.txt'
-    client dsrv "$IMAGE" sh -c "$LOGIN"'; mkdir -p /work/app; rsync -a --delete /work/app/ rsync@127.0.0.1:/data/'
-    ! docker exec dsrv test -e /data/stale.txt
+    docker exec dsrv-$$ sh -c 'echo stale > /data/stale.txt'
+    docker exec dsrv-$$ test -e /data/stale.txt
+    client dsrv-$$ "$IMAGE" sh -c "$LOGIN"'; mkdir -p /work/app; rsync -a --delete /work/app/ rsync@127.0.0.1:/data/'
+    ! docker exec dsrv-$$ test -e /data/stale.txt
 }
 t_untrusted_key() {
-    ! client dsrv "$IMAGE" sh -c 'mkdir -p ~/.ssh && cp /keys/other ~/.ssh/id_rsa && ssh-keyscan -t ed25519 127.0.0.1 >> ~/.ssh/known_hosts 2>/dev/null
-        ssh -o BatchMode=yes -o IdentitiesOnly=yes rsync@127.0.0.1 true'
+    local out
+    if out="$(client dsrv-$$ "$IMAGE" sh -c 'mkdir -p ~/.ssh && cp /keys/other ~/.ssh/id_rsa && ssh-keyscan -t ed25519 127.0.0.1 >> ~/.ssh/known_hosts 2>/dev/null
+        ssh -o BatchMode=yes -o IdentitiesOnly=yes rsync@127.0.0.1 true' 2>&1)"; then
+        return 1
+    fi
+    grep -qF 'Permission denied (publickey)' <<<"$out"
 }
 t_sshd_config() {
     local cfg
-    cfg="$(docker exec dsrv sshd -T)"
+    cfg="$(docker exec dsrv-$$ sshd -T)"
     grep -qix 'passwordauthentication no' <<<"$cfg" && grep -qix 'kbdinteractiveauthentication no' <<<"$cfg" &&
         grep -qix 'permitrootlogin no' <<<"$cfg" && grep -qix 'allowtcpforwarding no' <<<"$cfg" &&
-        grep -qix 'x11forwarding no' <<<"$cfg" && grep -qix 'maxauthtries 3' <<<"$cfg"
+        grep -qix 'x11forwarding no' <<<"$cfg" && grep -qix 'allowusers rsync' <<<"$cfg" && grep -qix 'maxauthtries 3' <<<"$cfg"
 }
 t_sftp() {
-    client dsrv "$IMAGE" sh -c "$LOGIN"'; echo sftp-ok > /tmp/up.txt
+    client dsrv-$$ "$IMAGE" sh -c "$LOGIN"'; echo sftp-ok > /tmp/up.txt
         printf "put /tmp/up.txt /data/up.txt\nls /data\n" | sftp -b - rsync@127.0.0.1 | grep -F up.txt'
-    [ "$(docker exec dsrv cat /data/up.txt)" = sftp-ok ]
+    [ "$(docker exec dsrv-$$ cat /data/up.txt)" = sftp-ok ]
 }
 t_readonly_client() {
-    client dsrv -e PORT=22 --read-only --cap-drop ALL --security-opt no-new-privileges \
+    client dsrv-$$ -e PORT=22 --read-only --cap-drop ALL --security-opt no-new-privileges \
         --tmpfs /tmp --tmpfs /root:mode=700 --tmpfs /work "$IMAGE" sh -c "$CI_SCRIPT"
 }
 
-if ! sidecar dsrv -v "$HOSTKEYS:/etc/ssh/keys" -v "$DATA:/data"; then
+if ! sidecar dsrv-$$ -v "$HOSTKEYS:/etc/ssh/keys" -v "$DATA:/data"; then
     not_ok "sidecar starts with cap-drop ALL plus the documented capabilities"
     finish
     exit
@@ -248,7 +249,7 @@ if [ "$(docker image inspect --format '{{.Architecture}}' "$IMAGE")" != "$(docke
     finish
     exit
 fi
-if ci_out="$(client dsrv -e PORT=22 "$IMAGE" sh -c "$CI_SCRIPT" 2>&1)"; then
+if ci_out="$(client dsrv-$$ -e PORT=22 "$IMAGE" sh -c "$CI_SCRIPT" 2>&1)"; then
     ok "GitLab CI pattern: key from a variable, ssh-keyscan, rsync -avP --delete"
 else
     not_ok "GitLab CI pattern: key from a variable, ssh-keyscan, rsync -avP --delete"
@@ -275,14 +276,14 @@ t_no_keys() {
     ! out="$(run "$IMAGE" sshd 2>&1)" && grep -F 'SSH_AUTHORIZED_KEYS environment variable is required' <<<"$out"
 }
 t_custom_user() {
-    [ "$(client dsrv2 -e PORT=2222 "$IMAGE" sh -c "$LOGIN"'; ssh -p 2222 -o BatchMode=yes deployer@127.0.0.1 "id -u; id -g"')" = "2000
+    [ "$(client dsrv2-$$ -e PORT=2222 "$IMAGE" sh -c "$LOGIN"'; ssh -p 2222 -o BatchMode=yes deployer@127.0.0.1 "id -u; id -g"')" = "2000
 2001" ]
 }
 check "a missing SSH_AUTHORIZED_KEYS stops the sidecar with an error" t_no_keys
-if sidecar dsrv2 -e RSYNC_USER=deployer -e RSYNC_UID=2000 -e RSYNC_GID=2001 -e SSH_PORT=2222 -v "$HOSTKEYS:/etc/ssh/keys"; then
+if sidecar dsrv2-$$ -e RSYNC_USER=deployer -e RSYNC_UID=2000 -e RSYNC_GID=2001 -e SSH_PORT=2222 -v "$HOSTKEYS:/etc/ssh/keys"; then
     check "RSYNC_USER, RSYNC_UID, RSYNC_GID and SSH_PORT are honored" t_custom_user
-    docker restart dsrv2 >/dev/null
-    check "the sidecar restarts with its user already created" wait_listening dsrv2 2
+    docker restart dsrv2-$$ >/dev/null
+    check "the sidecar restarts with its user already created" wait_listening dsrv2-$$ 2
 else
     not_ok "RSYNC_USER, RSYNC_UID, RSYNC_GID and SSH_PORT are honored"
 fi
@@ -299,25 +300,25 @@ t_other_keys() { [ "$(fingerprints "$1")" != "$fp1" ]; }
 t_placed_key() {
     local want
     want="$(run -v "$HOSTKEYS:/keys:ro" "$IMAGE" ssh-keygen -lf /keys/ssh_host_ed25519_key.pub | awk '{print $2}')"
-    [ "$(docker exec dpre ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub | awk '{print $2}')" = "$want" ]
+    [ "$(docker exec dpre-$$ ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub | awk '{print $2}')" = "$want" ]
 }
 
 HK="$(new_volume hk)"
-if sidecar dhk -v "$HK:/etc/ssh/keys"; then
-    fp1="$(fingerprints dhk)"
+if sidecar dhk-$$ -v "$HK:/etc/ssh/keys"; then
+    fp1="$(fingerprints dhk-$$)"
     check "the entrypoint generates all three host key types into the volume" t_three_keys
-    docker restart dhk >/dev/null
-    wait_listening dhk 2 || true
-    check "host keys survive a restart" t_same_keys dhk
-    docker rm -f dhk >/dev/null
-    if sidecar dhk -v "$HK:/etc/ssh/keys"; then
-        check "host keys survive recreating the container with the same volume" t_same_keys dhk
+    docker restart dhk-$$ >/dev/null
+    wait_listening dhk-$$ 2 || true
+    check "host keys survive a restart" t_same_keys dhk-$$
+    docker rm -f dhk-$$ >/dev/null
+    if sidecar dhk-$$ -v "$HK:/etc/ssh/keys"; then
+        check "host keys survive recreating the container with the same volume" t_same_keys dhk-$$
     else
         not_ok "host keys survive recreating the container with the same volume"
     fi
-    docker rm -f dhk >/dev/null
-    if sidecar dhk2; then
-        check "without the volume a new container gets new host keys" t_other_keys dhk2
+    docker rm -f dhk-$$ >/dev/null
+    if sidecar dhk2-$$; then
+        check "without the volume a new container gets new host keys" t_other_keys dhk2-$$
     else
         not_ok "without the volume a new container gets new host keys"
     fi
@@ -326,22 +327,12 @@ else
 fi
 
 # A key file already in /etc/ssh (what bind-mounting a key file there does) is kept.
-if docker create --label "$LABEL" --network none --name dpre "${SIDECAR_OPTS[@]}" -e SSH_AUTHORIZED_KEYS="$PUBKEY" "$IMAGE" sshd >/dev/null &&
-    run -v "$HOSTKEYS:/keys:ro" --entrypoint tar "$IMAGE" -C /keys -cf - ssh_host_ed25519_key ssh_host_ed25519_key.pub | docker cp - dpre:/etc/ssh/ &&
-    docker start dpre >/dev/null && wait_listening dpre; then
+if docker create --label "$LABEL" --network none --name dpre-$$ "${SIDECAR_OPTS[@]}" -e SSH_AUTHORIZED_KEYS="$PUBKEY" "$IMAGE" sshd >/dev/null &&
+    run -v "$HOSTKEYS:/keys:ro" --entrypoint tar "$IMAGE" -C /keys -cf - ssh_host_ed25519_key ssh_host_ed25519_key.pub | docker cp - dpre-$$:/etc/ssh/ &&
+    docker start dpre-$$ >/dev/null && wait_listening dpre-$$; then
     check "a host key placed in /etc/ssh is used as it is" t_placed_key
 else
     not_ok "a host key placed in /etc/ssh is used as it is"
-fi
-
-# --- ELF hardening audit --------------------------------------------------------------------
-
-# Nothing is compiled here: every ELF file belongs to a Wolfi package, which the audit reports
-# but does not fail. It does fail on setuid/setgid files and when no ELF file is found at all.
-if [ -x kit/elf-audit.sh ]; then
-    check "kit/elf-audit.sh passes" kit/elf-audit.sh "$IMAGE"
-else
-    not_ok "kit/elf-audit.sh is vendored and executable"
 fi
 
 finish

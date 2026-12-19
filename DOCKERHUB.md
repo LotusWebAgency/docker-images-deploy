@@ -60,10 +60,10 @@ The version is the docker-cli version, as with `docker:cli`.
 |---|---|
 | `latest` | The newest build. |
 | `29` | The newest build on docker-cli 29. |
-| `29.10`, `29.10.2` | That docker-cli minor, or that exact version (examples). |
+| `29.10.2` | That exact docker-cli version (example). |
 
 Platforms: `linux/amd64` and `linux/arm64`. Version tags are read out of the built image after the
-tests. Pin a `<major.minor>` tag or a digest for a fixed toolchain: every tool floats with the Wolfi
+tests. Pin a version tag or a digest for a fixed toolchain: every tool floats with the Wolfi
 packages.
 
 ## Sidecar environment
@@ -83,7 +83,7 @@ The data directory must already be writable by `RSYNC_UID`.
 
 Change the image name; CI scripts stay as they are. A sidecar needs `command: sshd` (or `deploy sshd`
 on the command line), because the default command is now a shell. The environment and port 22 are
-unchanged. The image is Wolfi with glibc instead of Alpine, and `pigz`, `lz4`, `zstd` and `nano` are
+unchanged. The image is Wolfi with glibc instead of Alpine, and `pigz`, `lz4`, `zstd`, `nano` and `tree` are
 not included. The [README](https://github.com/LotusWebAgency/deploy#coming-from-dementevssh-rsync)
 has the full table.
 

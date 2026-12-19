@@ -31,7 +31,10 @@ fi
 
 # Set password to disabled (not locked — locked accounts are rejected by sshd)
 # '*' means no valid password, but account is not locked (shadow's usermod is not installed)
-sed -i "s/^\(${RSYNC_USER}\):[^:]*:/\1:*:/" /etc/shadow 2>/dev/null || true
+sed -i "s/^\(${RSYNC_USER}\):[^:]*:/\1:*:/" /etc/shadow || true
+if ! grep -q "^${RSYNC_USER}:\*:" /etc/shadow; then
+    echo "WARNING: could not set a non-locked, passwordless shadow entry for '${RSYNC_USER}'; sshd may reject logins." >&2
+fi
 
 # --- Set up SSH authorized keys ---
 SSH_DIR="/home/${RSYNC_USER}/.ssh"
@@ -43,7 +46,11 @@ chown -R "${RSYNC_UID}:${RSYNC_GID}" "/home/${RSYNC_USER}"
 chmod 700 "${SSH_DIR}"
 chmod 600 "${SSH_DIR}/authorized_keys"
 
-KEY_COUNT=$(grep -c '^ssh-' "${SSH_DIR}/authorized_keys" 2>/dev/null || echo "0")
+# ssh-keygen -l prints one line per parseable key (any key type, with or without options)
+KEY_COUNT=$(ssh-keygen -l -f "${SSH_DIR}/authorized_keys" 2>/dev/null | wc -l | tr -d ' ')
+if [ "${KEY_COUNT}" -eq 0 ]; then
+    echo "WARNING: SSH_AUTHORIZED_KEYS holds no usable public key; nobody will be able to log in." >&2
+fi
 echo "Installed ${KEY_COUNT} SSH public key(s) for user '${RSYNC_USER}'."
 
 # --- Generate host keys if missing ---
@@ -85,6 +92,10 @@ if [ "${SSH_PORT}" != "22" ]; then
     echo "Configuring SSH to listen on port ${SSH_PORT}..."
     sed -i "s/^Port 22$/Port ${SSH_PORT}/" /etc/ssh/sshd_config
 fi
+
+# --- Allow only the session user ---
+sed -i '/^AllowUsers /d' /etc/ssh/sshd_config
+echo "AllowUsers ${RSYNC_USER}" >> /etc/ssh/sshd_config
 
 # --- Ensure runtime directory exists ---
 mkdir -p /var/run/sshd

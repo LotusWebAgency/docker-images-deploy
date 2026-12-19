@@ -3,7 +3,7 @@
 A CI deploy toolbox on Wolfi: the Docker CLI with buildx and compose, ssh and rsync, curl, jq, yq,
 crane, git and bash in one image. It runs as root with a shell as the default command, like
 `docker:cli`, so it drops into GitLab CI and GitHub Actions jobs. `deploy sshd` turns the same
-image into an SSH/rsync sidecar that gives other containers' volumes key-only rsync and sftp access.
+image into an SSH/rsync sidecar that gives other containers' volumes key-only SSH access (rsync and sftp).
 It replaces [`dementev/ssh-rsync`](https://github.com/vdementev/docker-alpine-ssh-rsync).
 
 Docker Hub: [`lotuswebagency/deploy`](https://hub.docker.com/r/lotuswebagency/deploy).
@@ -28,7 +28,7 @@ The version is the docker-cli version, as with `docker:cli`.
 |---|---|
 | `latest` | The newest build. Moves on every merge to `main` and on the weekly rebuild. |
 | `29` | The newest build on docker-cli 29. |
-| `29.10`, `29.10.2` | That docker-cli minor, or that exact docker-cli version (examples), republished in place while it is current. |
+| `29.10.2` | That exact docker-cli version (example), republished in place while it is current. |
 
 Version tags are read out of the built image (`docker --version`) after the tests, so a tag cannot
 claim a version the image does not contain. There are no `-v3` tags: nothing here is compiled.
@@ -177,7 +177,7 @@ plus tmpfs for `/tmp` and `/root`; `tests.sh` runs an rsync over ssh that way.
 ## Security
 
 - Key-only ssh: password and keyboard-interactive authentication are off, root login is off,
-  `MaxAuthTries` is 3, and TCP, X11 and agent forwarding are disabled. sftp is `internal-sftp`.
+  `MaxAuthTries` is 3, `AllowUsers` lists only the session user, and TCP, X11 and agent forwarding are disabled. sftp is `internal-sftp`.
   `tests.sh` reads the effective configuration with `sshd -T`.
 - No host keys are baked into the image, so containers never share one.
 - No setuid or setgid files. The login, network and namespace busybox applets (`nc`, `telnet`,
@@ -210,16 +210,19 @@ default command is now a shell:
 +  command: sshd
 ```
 
+An existing `command: /entrypoint.sh` keeps working: the image entrypoint runs it under `tini` like
+`sshd`.
+
 | | `dementev/ssh-rsync` | `lotuswebagency/deploy` |
 |---|---|---|
 | Base | Alpine, musl | Wolfi, glibc |
 | Default command | the sidecar | `sh` |
 | Sidecar | default | `deploy sshd` (same `SSH_AUTHORIZED_KEYS`, `RSYNC_USER`, `RSYNC_UID`, `RSYNC_GID`, `SSH_PORT`; port 22) |
 | User | root | root; the sidecar's session user is created from `RSYNC_*` as before |
-| Tags | `latest` | `latest`, `<docker-cli major>`, `<major.minor>`, `<version>` |
+| Tags | `latest` | `latest`, `<docker-cli major>`, `<version>` |
 | Host-key volume | documented at `/etc/ssh/keys`, but the entrypoint wrote the keys to `/etc/ssh`, so the volume stayed empty | `/etc/ssh/keys` holds the keys |
 | Added | | `docker` with `buildx` and `compose`, `jq`, `yq`, `crane`, `git`, `bash` |
-| Not included | | `pigz`, `lz4`, `zstd`, `nano` and Alpine's `coreutils` and `findutils` (busybox applets stand in; `apk add` the rest) |
+| Not included | | `pigz`, `lz4`, `zstd`, `nano`, `tree` and Alpine's `coreutils` and `findutils` (busybox applets stand in; `apk add` the rest) |
 | Hardening | | no setuid bits, login and network applets removed, tested with `--read-only --cap-drop ALL` and a capability list for the sidecar |
 
 The sidecar entrypoint is the old one with two portability changes: it reads `/etc/passwd` and
@@ -234,13 +237,13 @@ containers that share their network namespace, so no Docker network is created.
 
 | Group | Checks |
 |---|---|
-| Tools | Each tool's version and a working call; `docker buildx version`, `docker compose version`, `docker compose config`; tzdata and CA bundle; the version-command output and the major tag in `ci.yml`. |
+| Tools | Each tool's version and a working call; `docker buildx version`, `docker compose version`, `docker compose config`; tzdata and CA bundle; the version-command output. |
 | Image | Root, default `sh`, exposed port and env defaults, the kit-ref label, no setuid files, no baked host keys, hardened applets. |
 | Client mode | Tools, jq, yq, git and a local rsync under `--read-only --cap-drop ALL`. |
 | CI usage | `sh -c`, `--entrypoint sh`, a script on stdin, a `-t` container with `docker exec`, `ping`. |
 | Sidecar | Starts with `--cap-drop ALL` plus the capability list; the README's GitLab pattern syncs a tree; contents, modes, symlink and empty directory match; every file is owned by `RSYNC_UID:RSYNC_GID`; `--delete`; an untrusted key is rejected; `sshd -T`; sftp; the same sync from a read-only, cap-dropped client; custom user, UID, GID and port; restart; missing keys. |
 | Host keys | Generation, a restart, recreating the container with the volume, a new container without it, a key file placed in `/etc/ssh`. |
-| ELF audit | `kit/elf-audit.sh`: no setuid or setgid files; the ELF files all belong to Wolfi packages, which the audit reports. |
+| ELF audit | Runs in CI (`elf-audit: true`), not in `tests.sh`: no setuid or setgid files; the ELF files all belong to Wolfi packages, which the audit reports. |
 
 `TESTS=smoke` is the subset CI runs for `linux/arm64` under QEMU: the tools, image, client-mode, CI
 usage and sidecar groups, without the entrypoint-behavior, host-key and ELF groups. QEMU's user-mode
@@ -251,25 +254,25 @@ The ssh and rsync round trip runs on amd64 only.
 ## Build locally
 
 ```sh
-docker buildx build --load --network host -t deploy:dev .
+docker buildx build --load --network host --build-arg KIT_REF=$(cat kit/KIT_REF) -t deploy:dev .
 IMAGE=deploy:dev ./tests.sh
 ```
 
 A repeat build reuses cached package layers. Add `--no-cache` to pull fresh Wolfi packages.
 
-## More images from Lotus Web Agency
+## Related images
+
+The Lotus Web Agency image family on Docker Hub:
 
 | Image | What it does |
 |---|---|
-| [`lotuswebagency/php`](https://hub.docker.com/r/lotuswebagency/php) — [source](https://github.com/LotusWebAgency/php) | PHP 7.0 → 8.5 compiled from source on Wolfi, hardened and signed — successor to the deprecated `dementev/php-fpm-with-ext` |
+| [`lotuswebagency/php`](https://hub.docker.com/r/lotuswebagency/php) — [source](https://github.com/LotusWebAgency/php) | PHP 7.0 to 8.5 compiled from source on Wolfi, hardened and signed |
 | [`lotuswebagency/mysql-percona`](https://hub.docker.com/r/lotuswebagency/mysql-percona) — [source](https://github.com/LotusWebAgency/mysql-percona) | Percona Server for MySQL 8.4 and 9.7 LTS with XtraBackup, compiled from source with PGO and hardened |
 | [`lotuswebagency/nginx-nodejs`](https://hub.docker.com/r/lotuswebagency/nginx-nodejs) — [source](https://github.com/LotusWebAgency/nginx-nodejs) | Rootless Node.js runtime behind Nginx, with sanitized logs and optional Loki delivery |
-| [`lotuswebagency/angie`](https://hub.docker.com/r/lotuswebagency/angie) — [source](https://github.com/LotusWebAgency/angie) | Public-facing reverse proxy and TLS terminator — Angie, the nginx fork, with brotli, zstd and cache-purge |
-| [`lotuswebagency/nginx`](https://hub.docker.com/r/lotuswebagency/nginx) — [source](https://github.com/LotusWebAgency/nginx) | Static sites and SPAs behind that proxy — nginx mainline with brotli and a metrics endpoint |
-| [`lotuswebagency/adminer`](https://hub.docker.com/r/lotuswebagency/adminer) — [source](https://github.com/LotusWebAgency/adminer) | Adminer 6 with every driver it supports, for reaching any of the above |
-| [`lotuswebagency/deploy`](https://hub.docker.com/r/lotuswebagency/deploy) — [source](https://github.com/LotusWebAgency/deploy) | CI deploy toolbox on Wolfi: docker, buildx, compose, ssh, rsync, jq, yq, crane — plus an ssh/rsync sidecar |
-| [`lotuswebagency/postgres`](https://hub.docker.com/r/lotuswebagency/postgres) — [source](https://github.com/LotusWebAgency/postgres) | PostgreSQL 19 on Wolfi with pgvector and pg_cron, on the official image's entrypoint contract |
+| [`lotuswebagency/angie`](https://hub.docker.com/r/lotuswebagency/angie) — [source](https://github.com/LotusWebAgency/angie) | Public-facing reverse proxy and TLS terminator: Angie, the nginx fork, with brotli, zstd and cache-purge |
+| [`lotuswebagency/nginx`](https://hub.docker.com/r/lotuswebagency/nginx) — [source](https://github.com/LotusWebAgency/nginx) | nginx mainline for static sites and SPAs behind that proxy |
+| [`lotuswebagency/adminer`](https://hub.docker.com/r/lotuswebagency/adminer) — [source](https://github.com/LotusWebAgency/adminer) | Adminer with every driver it supports, for reaching the databases above |
+| [`lotuswebagency/deploy`](https://hub.docker.com/r/lotuswebagency/deploy) — [source](https://github.com/LotusWebAgency/deploy) | Docker CLI, buildx, compose, ssh, rsync and friends for CI and deploy jobs, with an sshd sidecar mode |
+| [`lotuswebagency/postgres`](https://hub.docker.com/r/lotuswebagency/postgres) — [source](https://github.com/LotusWebAgency/postgres) | PostgreSQL 19 on Wolfi with pgvector and pg_cron, a drop-in for the official image |
 
-Built and maintained by [Vasilii Dementev](https://vasiliidementev.com) at
-[Lotus Web Agency](https://lotuswebagency.com/). All our open-source work:
-[lotuswebagency.com/open-source](https://lotuswebagency.com/open-source/).
+Built by [Lotus Web Agency](https://lotuswebagency.com) and [Vasilii Dementev](https://vasiliidementev.com).

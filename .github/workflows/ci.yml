@@ -73,17 +73,16 @@ jobs:
       # Nothing here is compiled, so there is no -v3 leg. The audit covers the Wolfi-packaged
       # ELF files (reported) and fails on setuid/setgid bits.
       elf-audit: true
-      # <version> and <major.minor> come from version-command; <major> is the one tag the shared
-      # workflow cannot derive. tests.sh fails when it no longer matches the docker-cli major.
+      # <version> and <major> come from version-command, as with docker:cli.
+      version-tag-levels: major
       tags: |
         type=raw,value=latest
-        type=raw,value=29
       # $IMAGE is set by the reusable workflow.
       test-command: ./tests.sh
       # arm64 runs under QEMU: tool versions, plugins, and one sshd + rsync round trip.
       arm64-smoke: TESTS=smoke ./tests.sh
       # docker-cli is an unpinned Wolfi package, so the version tags are read back out of the
-      # image that just passed the tests (29.10.2 and 29.10).
+      # image that just passed the tests (29.10.2 and 29).
       version-command: docker run --rm --network none --entrypoint docker "$IMAGE" --version | sed -E 's/^Docker version ([0-9.]+).*/\1/'
       labels: |
         org.opencontainers.image.title=deploy

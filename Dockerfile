@@ -43,7 +43,8 @@ ENV RSYNC_USER=rsync \
     RSYNC_GID=1000 \
     SSH_PORT=22
 
-LABEL com.lotuswebagency.kit-ref="e6bc9dcedd8173b2dec5b7013a824228ee3eacc3"
+ARG KIT_REF
+LABEL com.lotuswebagency.kit-ref=$KIT_REF
 
 EXPOSE 22
 ENTRYPOINT ["/usr/local/bin/docker-entrypoint.sh"]
