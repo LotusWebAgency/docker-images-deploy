@@ -1,0 +1,57 @@
+# sshd_config for ssh-rsync sidecar container
+
+# Port is overridden at runtime by entrypoint.sh via SSH_PORT env var
+Port 22
+
+# Listen on all interfaces
+AddressFamily any
+ListenAddress 0.0.0.0
+ListenAddress ::
+
+# Host keys (generated on first start by entrypoint.sh)
+HostKey /etc/ssh/ssh_host_ed25519_key
+HostKey /etc/ssh/ssh_host_rsa_key
+HostKey /etc/ssh/ssh_host_ecdsa_key
+
+# Logging
+SyslogFacility AUTH
+LogLevel INFO
+
+# Authentication
+LoginGraceTime 1m
+PermitRootLogin no
+StrictModes yes
+MaxAuthTries 3
+MaxSessions 10
+
+# Key-only authentication
+PubkeyAuthentication yes
+AuthorizedKeysFile .ssh/authorized_keys
+
+# Disable all password-based auth
+PasswordAuthentication no
+PermitEmptyPasswords no
+KbdInteractiveAuthentication no
+
+# Disable forwarding (not needed for rsync sidecar)
+AllowTcpForwarding no
+GatewayPorts no
+X11Forwarding no
+PermitTunnel no
+AllowAgentForwarding no
+
+# Misc
+PermitUserEnvironment no
+UseDNS no
+PrintMotd no
+
+# Keep connections alive (important for long rsync transfers)
+TCPKeepAlive yes
+ClientAliveInterval 60
+ClientAliveCountMax 3
+
+# SFTP subsystem
+Subsystem sftp internal-sftp
+
+# PID file
+PidFile /run/sshd.pid

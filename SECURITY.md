@@ -1,0 +1,100 @@
+# Security policy
+
+## Reporting a vulnerability
+
+Report privately, not in a public issue, to `security@lotuswebagency.com`.
+
+Useful in a report: the tag or digest, the CVE or a reproduction, and what an attacker gets.
+If you have a fix, a pull request is welcome, but send the report first.
+
+No response-time guarantee is made. A fix ships as a rebuild of the current tags, so
+`docker pull` is the upgrade path. Tag lifecycle and rebuild cadence: [SUPPORT.md](SUPPORT.md).
+
+## What is automated
+
+Every build (pull request, merge to `main`, weekly rebuild) runs the shared pipeline in
+[LotusWebAgency/docker-workflows](https://github.com/LotusWebAgency/docker-workflows):
+
+- `tests.sh` runs against the built image. Publishing waits for it.
+- An ELF audit of the image fails on setuid or setgid files. Every ELF file in the image belongs to
+  a Wolfi package, so the audit reports their hardening findings (several Go binaries, such as
+  `docker`, `crane` and `yq`, are not PIE) but does not fail on them.
+- A Trivy scan fails the build on any fixable CRITICAL or HIGH finding before an image can be
+  published. Two further gates fail on any finding in CISA's Known Exploited Vulnerabilities catalog,
+  fixable or not, and on AGPL-licensed packages. Findings accepted rather than fixed are recorded in
+  a root `.trivyignore` with a reason and an expiry date; none are accepted today.
+- Before the build, a `verify-base` job checks the Cosign signature of the pinned Wolfi base digest
+  against Chainguard's release workflow identity.
+- Pull requests build, test and scan without publishing. Only a merge to `main` publishes.
+- Published digests carry an SBOM, max-mode SLSA provenance and a keyless Cosign signature.
+
+Verify what you pulled:
+
+```sh
+# The signing identity is the shared build workflow; the second flag ties it to this repo.
+cosign verify \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+  --certificate-identity-regexp '^https://github\.com/LotusWebAgency/docker-workflows/\.github/workflows/build-image\.yml@' \
+  --certificate-github-workflow-repository LotusWebAgency/deploy \
+  lotuswebagency/deploy:latest
+```
+
+The Wolfi base is pinned by digest and refreshed by hand in release passes. The weekly rebuild runs
+`apk upgrade` and picks up new Wolfi packages. Every tool floats with the Wolfi packages, so a rebuild
+can bring a new docker-cli, rsync or OpenSSH version. Pin a `<major.minor>` tag or a digest if you need
+a fixed one.
+
+## Controls in the image
+
+- No setuid or setgid files; the tests check for them. The image has no host keys of its own: sshd's
+  are generated when a sidecar starts, so two containers never share one.
+- `sshd` is key-only. Password and keyboard-interactive authentication and root login are off,
+  `MaxAuthTries` is 3, and TCP, X11 and agent forwarding are disabled. The tests read the effective
+  configuration with `sshd -T`.
+- The sidecar runs with `--cap-drop ALL` plus `CHOWN`, `DAC_OVERRIDE`, `FOWNER`, `SETUID`, `SETGID`
+  and `SYS_CHROOT`, and `no-new-privileges`. The client mode runs with `--read-only --cap-drop ALL`.
+  [README](README.md#hardened-run) has the flags.
+- Busybox applets for login, networking and namespaces (`nc`, `telnet`, `chroot`, `mount`, `unshare`,
+  `nsenter`, `passwd`, `login` and similar) are removed. `ping`, `su` and `setpriv` stay. The tools
+  that remain (`curl`, `ssh`, `git`) can open sockets themselves, so this is defense in depth, not a
+  boundary.
+
+## Known limits
+
+- **Root and the Docker CLI.** The image runs as root and ships the Docker CLI. A job that mounts
+  `/var/run/docker.sock`, or points `DOCKER_HOST` at a daemon, can do anything that daemon allows.
+  That is the same trade as `docker:cli`; grant it deliberately.
+- **Not covered by automated tests:** builds and compose runs against a real daemon (the tests check
+  the CLI, the plugins and `docker compose config`), and the ssh and rsync round trip on
+  `linux/arm64`. QEMU cannot run sshd's seccomp sandbox, so the arm64 sidecar is checked only up to
+  listening. Treat the arm64 sidecar as unproven until you have run it on arm64 hardware.
+
+## Scope
+
+In scope: anything shipped from this repository and anything in a published
+`lotuswebagency/deploy` image.
+
+Out of scope:
+
+- Vulnerabilities in upstream projects that are only packaged here (Docker, OpenSSH, rsync, curl, jq,
+  yq, crane, git, bash, Wolfi packages). Report those upstream, and tell us so we can pin or patch
+  around them.
+- Findings that need an already-compromised host or Docker daemon.
+- Your own CI configuration, keys and deploy scripts.
+
+## More images from Lotus Web Agency
+
+| Image | What it does |
+|---|---|
+| [`lotuswebagency/php`](https://hub.docker.com/r/lotuswebagency/php) — [source](https://github.com/LotusWebAgency/php) | PHP 7.0 → 8.5 compiled from source on Wolfi, hardened and signed — successor to the deprecated `dementev/php-fpm-with-ext` |
+| [`lotuswebagency/mysql-percona`](https://hub.docker.com/r/lotuswebagency/mysql-percona) — [source](https://github.com/LotusWebAgency/mysql-percona) | Percona Server for MySQL 8.4 and 9.7 LTS with XtraBackup, compiled from source with PGO and hardened |
+| [`lotuswebagency/nginx-nodejs`](https://hub.docker.com/r/lotuswebagency/nginx-nodejs) — [source](https://github.com/LotusWebAgency/nginx-nodejs) | Rootless Node.js runtime behind Nginx, with sanitized logs and optional Loki delivery |
+| [`lotuswebagency/angie`](https://hub.docker.com/r/lotuswebagency/angie) — [source](https://github.com/LotusWebAgency/angie) | Public-facing reverse proxy and TLS terminator — Angie, the nginx fork, with brotli, zstd and cache-purge |
+| [`lotuswebagency/nginx`](https://hub.docker.com/r/lotuswebagency/nginx) — [source](https://github.com/LotusWebAgency/nginx) | Static sites and SPAs behind that proxy — nginx mainline with brotli and a metrics endpoint |
+| [`lotuswebagency/adminer`](https://hub.docker.com/r/lotuswebagency/adminer) — [source](https://github.com/LotusWebAgency/adminer) | Adminer 6 with every driver it supports, for reaching any of the above |
+| [`lotuswebagency/deploy`](https://hub.docker.com/r/lotuswebagency/deploy) — [source](https://github.com/LotusWebAgency/deploy) | CI deploy toolbox on Wolfi: docker, buildx, compose, ssh, rsync, jq, yq, crane — plus an ssh/rsync sidecar |
+| [`lotuswebagency/postgres`](https://hub.docker.com/r/lotuswebagency/postgres) — [source](https://github.com/LotusWebAgency/postgres) | PostgreSQL 19 on Wolfi with pgvector and pg_cron, on the official image's entrypoint contract |
+
+Built and maintained by [Vasilii Dementev](https://vasiliidementev.com) at
+[Lotus Web Agency](https://lotuswebagency.com/). All our open-source work:
+[lotuswebagency.com/open-source](https://lotuswebagency.com/open-source/).

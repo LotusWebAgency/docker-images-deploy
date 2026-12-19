@@ -1,0 +1,347 @@
+#!/usr/bin/env bash
+# Behavior tests for an already-built image; CI runs them before Trivy and publish.
+#
+#   IMAGE=<ref> ./tests.sh                run everything
+#   IMAGE=<ref> TESTS=smoke ./tests.sh    the subset CI runs for linux/arm64 under QEMU
+#
+# Every container runs with --network none. The sshd sidecar is reached by a client container
+# that joins the sidecar's network namespace (--network container:<name>), so no Docker network
+# is created and the two talk over the shared loopback. Volumes and containers carry a
+# per-run label and are removed on exit.
+# The ssh private key is passed as a literal-\n string, as GitLab CI variables carry it, so
+# the single-quoted scripts below are expanded inside the container, not here.
+# shellcheck disable=SC2016
+set -euo pipefail
+
+IMAGE="${IMAGE:?set IMAGE to the image under test}"
+TESTS="${TESTS:-all}"
+case "$TESTS" in all | smoke) ;; *) echo "TESTS must be all or smoke" >&2; exit 2 ;; esac
+LABEL="deploy.tests=$$"
+RSYNC_TEST_UID=1234
+pass=0
+fail=0
+
+ok() { pass=$((pass + 1)); echo "ok   - $1"; }
+not_ok() { fail=$((fail + 1)); echo "FAIL - $1" >&2; }
+check() {
+    local name="$1" out
+    shift
+    if out="$("$@" 2>&1)"; then ok "$name"; else not_ok "$name"; printf '%s\n' "$out" | tail -n 15 | sed 's/^/       /' >&2; fi
+}
+finish() {
+    echo "$pass passed, $fail failed"
+    [ "$fail" -eq 0 ]
+}
+cleanup() {
+    docker ps -aq --filter "label=$LABEL" | xargs -r docker rm -f >/dev/null 2>&1 || true
+    docker volume ls -q --filter "label=$LABEL" | xargs -r docker volume rm >/dev/null 2>&1 || true
+}
+trap cleanup EXIT
+
+# run [docker-run-options...] -- command...   (image defaults to $IMAGE; the entrypoint passes commands through)
+run() { docker run --rm --init --network none --label "$LABEL" "$@"; }
+tool() { run "$IMAGE" "$@"; }
+volume() { docker volume create --label "$LABEL" >/dev/null "$1"; }
+
+# --- image contract -------------------------------------------------------------------------
+
+version_command() {
+    docker run --rm --network none --entrypoint docker "$IMAGE" --version | sed -E 's/^Docker version ([0-9.]+).*/\1/'
+}
+docker_version="$(version_command)"
+docker_major="${docker_version%%.*}"
+
+check "version-command prints the docker-cli version ($docker_version)" \
+    bash -c '[[ "$1" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]' _ "$docker_version"
+if [ -f .github/workflows/ci.yml ]; then
+    check "ci.yml publishes the major tag $docker_major" grep -qE "value=${docker_major}\$" .github/workflows/ci.yml
+fi
+
+check "docker client" tool sh -c "docker --version | grep -F 'Docker version $docker_version'"
+check "docker buildx plugin" tool docker buildx version
+check "docker compose plugin" tool docker compose version
+check "docker compose parses a file without a daemon" \
+    tool sh -c 'printf "name: t\nservices:\n  web:\n    image: nginx:1\n" | docker compose -f - config | grep -F "image: nginx:1"'
+check "ssh client, sshd, ssh-keyscan and ssh-keygen" \
+    tool sh -c 'ssh -V && command -v sshd ssh-keyscan ssh-keygen scp sftp'
+check "rsync" tool sh -c 'rsync --version | head -n 1 | grep -F "rsync  version"'
+check "curl" tool sh -c 'curl --version | head -n 1 | grep -F "curl "'
+check "jq filters JSON" tool sh -c 'test "$(echo "{\"a\":[1,2]}" | jq -c ".a")" = "[1,2]"'
+check "yq filters YAML" tool sh -c 'test "$(printf "a:\n  b: 3\n" | yq ".a.b")" = 3'
+check "crane" tool crane version
+check "git" tool sh -c 'git --version | grep -F "git version"'
+check "bash" tool bash -c 'echo "${BASH_VERSION:?}"'
+check "tzdata resolves Asia/Bangkok" tool sh -c 'test "$(TZ=Asia/Bangkok date +%z)" = +0700'
+check "ca-certificates bundle is installed" tool sh -c 'test -s /etc/ssl/certs/ca-certificates.crt'
+check "tini" tool tini --version
+
+check "runs as root with a shell as the default command" bash -c '
+    test "$(docker inspect --format "{{json .Config.Cmd}}" "$1")" = "[\"sh\"]" &&
+    case "$(docker inspect --format "{{.Config.User}}" "$1")" in "" | 0 | root) ;; *) exit 1 ;; esac &&
+    docker run --rm --init --network none "$1" sh -c "test \"\$(id -u)\" = 0"' _ "$IMAGE"
+check "exposes port 22 and carries the sidecar env defaults" bash -c '
+    docker inspect --format "{{json .Config.ExposedPorts}} {{json .Config.Env}}" "$1" |
+    grep -F "22/tcp" | grep -F "RSYNC_UID=1000" | grep -F "RSYNC_USER=rsync" | grep -F "SSH_PORT=22"' _ "$IMAGE"
+if [ -f kit/KIT_REF ]; then
+    check "kit-ref label matches kit/KIT_REF" bash -c '
+        test "$(docker inspect --format "{{index .Config.Labels \"com.lotuswebagency.kit-ref\"}}" "$1")" = "$(cat kit/KIT_REF)"' _ "$IMAGE"
+fi
+check "no setuid or setgid files" tool sh -c 'test -z "$(find / -xdev -type f -perm /6000)"'
+check "no host keys baked into the image" tool sh -c 'test -z "$(ls /etc/ssh/ssh_host_* 2>/dev/null)"'
+check "/tmp is empty" tool sh -c 'test -z "$(ls -A /tmp)"'
+check "login, network and namespace applets are gone, ping, su, setpriv and adduser stay" tool sh -c '
+    for a in nc wget telnet passwd login chroot mount unshare nsenter; do ! command -v "$a" || exit 1; done
+    command -v ping su setpriv adduser addgroup'
+
+# --- client mode: read-only root, no capabilities -------------------------------------------
+
+RO_OPTS=(--read-only --cap-drop ALL --security-opt no-new-privileges --tmpfs /tmp --tmpfs /root:mode=700 --tmpfs /work)
+check "client mode with --read-only --cap-drop ALL: tools, jq, yq, git and local rsync" \
+    run "${RO_OPTS[@]}" "$IMAGE" sh -c '
+        set -e
+        docker --version && docker buildx version && docker compose version && ssh -V && rsync --version >/dev/null
+        mkdir -p /work/src/sub /work/dst && echo data > /work/src/sub/file
+        rsync -a /work/src/ /work/dst/ && test "$(cat /work/dst/sub/file)" = data
+        echo "{\"k\":\"v\"}" | jq -e ".k == \"v\"" && printf "k: v\n" | yq -e ".k == \"v\""
+        cd /work && git init -q repo && cd repo && git -c user.name=t -c user.email=t@t commit -q --allow-empty -m init'
+check "writes outside tmpfs fail on a read-only root" \
+    bash -c '! docker run --rm --init --network none --label "$2" --read-only "$1" sh -c "touch /usr/x"' _ "$IMAGE" "$LABEL"
+
+# --- CI usage: shell entrypoint and sh -c ---------------------------------------------------
+
+check "docker run IMAGE sh -c works" tool sh -c 'echo ok | grep -x ok'
+check "--entrypoint sh -c works (runner entrypoint override)" \
+    run --entrypoint sh "$IMAGE" -c 'echo ok | grep -x ok'
+check "a script on stdin is run by the default shell (runner attach mode)" \
+    bash -c 'echo "echo from-stdin; whoami; pwd" | docker run --rm -i --init --network none --label "$2" "$1" | grep -x from-stdin' _ "$IMAGE" "$LABEL"
+check "a -t container stays up for docker exec (runner exec mode)" bash -c '
+    c="$(docker run -dt --init --network none --label "$2" "$1")" &&
+    sleep 1 && docker exec "$c" sh -c "whoami" | grep -x root &&
+    docker exec "$c" sh -c "ping -c 1 127.0.0.1 >/dev/null" &&
+    docker rm -f "$c" >/dev/null' _ "$IMAGE" "$LABEL"
+check "ping, which the CI jobs call, reaches loopback" tool ping -c 1 127.0.0.1
+
+# --- the sshd sidecar -----------------------------------------------------------------------
+
+new_volume() { volume "$1-$$"; echo "$1-$$"; }
+KEYS="$(new_volume keys)"
+HOSTKEYS="$(new_volume hostkeys)"
+DATA="$(new_volume data)"
+
+# Client key pair, plus a key that no sidecar trusts. Host keys are small and pre-made here so
+# that the sidecars start quickly; the host-key section below lets the entrypoint make its own.
+run -v "$KEYS:/keys" "$IMAGE" sh -c '
+    ssh-keygen -q -t ed25519 -N "" -f /keys/id && ssh-keygen -q -t ed25519 -N "" -f /keys/other'
+run -v "$HOSTKEYS:/keys" "$IMAGE" sh -c '
+    ssh-keygen -q -t ed25519 -N "" -f /keys/ssh_host_ed25519_key &&
+    ssh-keygen -q -t rsa -b 2048 -N "" -f /keys/ssh_host_rsa_key &&
+    ssh-keygen -q -t ecdsa -b 256 -N "" -f /keys/ssh_host_ecdsa_key'
+run -v "$DATA:/data" --entrypoint chown "$IMAGE" "$RSYNC_TEST_UID:$RSYNC_TEST_UID" /data
+PUBKEY="$(run -v "$KEYS:/keys:ro" "$IMAGE" cat /keys/id.pub)"
+PRIVKEY="$(run -v "$KEYS:/keys:ro" "$IMAGE" cat /keys/id | awk '{printf "%s\\n", $0}')"
+
+# Capabilities the sidecar needs, nothing else: chown and chmod of the user's home (CHOWN, FOWNER),
+# rewriting it on a restart (DAC_OVERRIDE), the privilege-separated session (SETUID, SETGID,
+# SYS_CHROOT).
+SIDECAR_OPTS=(--cap-drop ALL --cap-add CHOWN --cap-add DAC_OVERRIDE --cap-add FOWNER --cap-add SETUID --cap-add SETGID --cap-add SYS_CHROOT --security-opt no-new-privileges)
+
+# wait_listening <container> [n]: waits until sshd has logged its listener n times (default 1)
+# on 0.0.0.0, which is once per start; docker restart keeps the logs.
+wait_listening() {
+    local want="${2:-1}"
+    for _ in $(seq 1 240); do
+        [ "$(docker logs "$1" 2>&1 | grep -cF 'Server listening on 0.0.0.0')" -ge "$want" ] && return 0
+        [ "$(docker inspect --format '{{.State.Running}}' "$1")" = true ] || break
+        sleep 1
+    done
+    docker logs "$1" 2>&1 | tail -n 20 >&2
+    return 1
+}
+# sidecar <name> [docker-run-options...]: starts `deploy sshd` and waits until it listens.
+sidecar() {
+    local name="$1"
+    shift
+    docker run -d --label "$LABEL" --network none --name "$name" "${SIDECAR_OPTS[@]}" \
+        -e SSH_AUTHORIZED_KEYS="$PUBKEY" -e RSYNC_UID="$RSYNC_TEST_UID" -e RSYNC_GID="$RSYNC_TEST_UID" \
+        "$@" "$IMAGE" sshd >/dev/null
+    wait_listening "$name"
+}
+# client <sidecar> [docker-run-options...] <image> <command...>: runs in a client container that
+# shares the sidecar's network namespace and carries the private key as a CI variable.
+client() {
+    local srv="$1"
+    shift
+    docker run --rm --init --label "$LABEL" --network "container:$srv" -e SSH_PRIVATE_KEY="$PRIVKEY" \
+        -v "$KEYS:/keys:ro" "$@"
+}
+# Shell that trusts the sidecar's host key and picks the test key up as the default identity.
+LOGIN='mkdir -p ~/.ssh && cp /keys/id ~/.ssh/id_rsa && ssh-keyscan -t ed25519 -p "${PORT:-22}" 127.0.0.1 >> ~/.ssh/known_hosts 2>/dev/null'
+
+# The README's GitLab CI pattern. $PORT is the sidecar's port.
+read -r -d '' CI_SCRIPT <<'SCRIPT' || true
+set -e
+mkdir -p ~/.ssh && chmod 700 ~/.ssh
+echo -e "$SSH_PRIVATE_KEY" | tr -d '\r' > ~/.ssh/id_rsa && chmod 600 ~/.ssh/id_rsa
+ssh-keyscan -t rsa -p "$PORT" 127.0.0.1 >> ~/.ssh/known_hosts && chmod 644 ~/.ssh/known_hosts
+whoami && pwd
+mkdir -p /work/app/assets/css /work/app/empty
+i=0; while [ "$i" -lt 25 ]; do echo "file $i" > "/work/app/assets/f$i.txt"; i=$((i + 1)); done
+echo "body{}" > /work/app/assets/css/main.css
+printf '#!/bin/sh\necho hi\n' > /work/app/run.sh && chmod 750 /work/app/run.sh
+ln -s assets/css/main.css /work/app/link
+head -c 300000 /dev/zero | tr '\0' 'x' > /work/app/big.bin
+rsync -avP --delete -e "ssh -p $PORT" /work/app/ "rsync@127.0.0.1:/data/"
+echo ==MANIFEST==
+cd /work/app && find . -type f -exec sha256sum {} + | sort -k2
+find . -exec stat -c '%a %F %n' {} + | sort
+SCRIPT
+SERVER_MANIFEST='cd /data && find . -type f -exec sha256sum {} + | sort -k2; find . -exec stat -c "%a %F %n" {} + | sort'
+
+t_server_user() { [ "$(docker exec dsrv id -u rsync):$(docker exec dsrv id -g rsync)" = "$RSYNC_TEST_UID:$RSYNC_TEST_UID" ]; }
+t_session_uid() { [ "$(client dsrv "$IMAGE" sh -c "$LOGIN"'; ssh -o BatchMode=yes rsync@127.0.0.1 id -u')" = "$RSYNC_TEST_UID" ]; }
+t_owner() { [ "$(docker exec dsrv sh -c 'find /data -exec stat -c "%u:%g" {} + | sort -u')" = "$RSYNC_TEST_UID:$RSYNC_TEST_UID" ]; }
+t_manifest() {
+    local want got
+    want="$(printf '%s\n' "$client_manifest" | sed '1{/^$/d}')"
+    got="$(docker exec dsrv sh -c "$SERVER_MANIFEST")"
+    [ -n "$got" ] && [ "$want" = "$got" ]
+}
+t_delete() {
+    docker exec dsrv sh -c 'echo stale > /data/stale.txt'
+    client dsrv "$IMAGE" sh -c "$LOGIN"'; mkdir -p /work/app; rsync -a --delete /work/app/ rsync@127.0.0.1:/data/'
+    ! docker exec dsrv test -e /data/stale.txt
+}
+t_untrusted_key() {
+    ! client dsrv "$IMAGE" sh -c 'mkdir -p ~/.ssh && cp /keys/other ~/.ssh/id_rsa && ssh-keyscan -t ed25519 127.0.0.1 >> ~/.ssh/known_hosts 2>/dev/null
+        ssh -o BatchMode=yes -o IdentitiesOnly=yes rsync@127.0.0.1 true'
+}
+t_sshd_config() {
+    local cfg
+    cfg="$(docker exec dsrv sshd -T)"
+    grep -qix 'passwordauthentication no' <<<"$cfg" && grep -qix 'kbdinteractiveauthentication no' <<<"$cfg" &&
+        grep -qix 'permitrootlogin no' <<<"$cfg" && grep -qix 'allowtcpforwarding no' <<<"$cfg" &&
+        grep -qix 'x11forwarding no' <<<"$cfg" && grep -qix 'maxauthtries 3' <<<"$cfg"
+}
+t_sftp() {
+    client dsrv "$IMAGE" sh -c "$LOGIN"'; echo sftp-ok > /tmp/up.txt
+        printf "put /tmp/up.txt /data/up.txt\nls /data\n" | sftp -b - rsync@127.0.0.1 | grep -F up.txt'
+    [ "$(docker exec dsrv cat /data/up.txt)" = sftp-ok ]
+}
+t_readonly_client() {
+    client dsrv -e PORT=22 --read-only --cap-drop ALL --security-opt no-new-privileges \
+        --tmpfs /tmp --tmpfs /root:mode=700 --tmpfs /work "$IMAGE" sh -c "$CI_SCRIPT"
+}
+
+if ! sidecar dsrv -v "$HOSTKEYS:/etc/ssh/keys" -v "$DATA:/data"; then
+    not_ok "sidecar starts with cap-drop ALL plus the documented capabilities"
+    finish
+    exit
+fi
+ok "sidecar starts with cap-drop ALL plus the documented capabilities"
+
+check "the sidecar user has the requested UID and GID" t_server_user
+check "sshd is key-only: no passwords, no root login, no forwarding" t_sshd_config
+# QEMU user-mode emulation cannot install the seccomp filter of sshd's privilege-separated
+# sandbox (prctl(PR_SET_SECCOMP) fails), so no connection completes on an emulated image.
+if [ "$(docker image inspect --format '{{.Architecture}}' "$IMAGE")" != "$(docker version --format '{{.Server.Arch}}')" ]; then
+    echo "skip - ssh connections: the image does not match the Docker host architecture (QEMU cannot run sshd's seccomp sandbox)"
+    finish
+    exit
+fi
+if ci_out="$(client dsrv -e PORT=22 "$IMAGE" sh -c "$CI_SCRIPT" 2>&1)"; then
+    ok "GitLab CI pattern: key from a variable, ssh-keyscan, rsync -avP --delete"
+else
+    not_ok "GitLab CI pattern: key from a variable, ssh-keyscan, rsync -avP --delete"
+    printf '%s\n' "$ci_out" | tail -n 20 >&2
+fi
+client_manifest="${ci_out#*==MANIFEST==}"
+check "the synced tree matches: contents, modes, symlink and empty directory" t_manifest
+check "every synced file is owned by the sidecar UID:GID" t_owner
+check "the session runs as the sidecar UID" t_session_uid
+check "rsync --delete removes files that left the source" t_delete
+check "an untrusted key is rejected" t_untrusted_key
+check "sftp works over internal-sftp" t_sftp
+check "client mode with --read-only --cap-drop ALL syncs to the sidecar" t_readonly_client
+
+if [ "$TESTS" = smoke ]; then
+    finish
+    exit
+fi
+
+# --- entrypoint behavior --------------------------------------------------------------------
+
+t_no_keys() {
+    local out
+    ! out="$(run "$IMAGE" sshd 2>&1)" && grep -F 'SSH_AUTHORIZED_KEYS environment variable is required' <<<"$out"
+}
+t_custom_user() {
+    [ "$(client dsrv2 -e PORT=2222 "$IMAGE" sh -c "$LOGIN"'; ssh -p 2222 -o BatchMode=yes deployer@127.0.0.1 "id -u; id -g"')" = "2000
+2001" ]
+}
+check "a missing SSH_AUTHORIZED_KEYS stops the sidecar with an error" t_no_keys
+if sidecar dsrv2 -e RSYNC_USER=deployer -e RSYNC_UID=2000 -e RSYNC_GID=2001 -e SSH_PORT=2222 -v "$HOSTKEYS:/etc/ssh/keys"; then
+    check "RSYNC_USER, RSYNC_UID, RSYNC_GID and SSH_PORT are honored" t_custom_user
+    docker restart dsrv2 >/dev/null
+    check "the sidecar restarts with its user already created" wait_listening dsrv2 2
+else
+    not_ok "RSYNC_USER, RSYNC_UID, RSYNC_GID and SSH_PORT are honored"
+fi
+
+# --- host keys ------------------------------------------------------------------------------
+
+# fingerprints <container>: the SHA256 fingerprints of the three host keys sshd serves.
+fingerprints() {
+    docker exec "$1" sh -c 'for t in ed25519 rsa ecdsa; do ssh-keygen -lf /etc/ssh/ssh_host_${t}_key.pub; done' | awk '{print $2}'
+}
+t_three_keys() { [ "$(printf '%s\n' "$fp1" | grep -c '^SHA256:')" = 3 ]; }
+t_same_keys() { [ "$(fingerprints "$1")" = "$fp1" ]; }
+t_other_keys() { [ "$(fingerprints "$1")" != "$fp1" ]; }
+t_placed_key() {
+    local want
+    want="$(run -v "$HOSTKEYS:/keys:ro" "$IMAGE" ssh-keygen -lf /keys/ssh_host_ed25519_key.pub | awk '{print $2}')"
+    [ "$(docker exec dpre ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub | awk '{print $2}')" = "$want" ]
+}
+
+HK="$(new_volume hk)"
+if sidecar dhk -v "$HK:/etc/ssh/keys"; then
+    fp1="$(fingerprints dhk)"
+    check "the entrypoint generates all three host key types into the volume" t_three_keys
+    docker restart dhk >/dev/null
+    wait_listening dhk 2 || true
+    check "host keys survive a restart" t_same_keys dhk
+    docker rm -f dhk >/dev/null
+    if sidecar dhk -v "$HK:/etc/ssh/keys"; then
+        check "host keys survive recreating the container with the same volume" t_same_keys dhk
+    else
+        not_ok "host keys survive recreating the container with the same volume"
+    fi
+    docker rm -f dhk >/dev/null
+    if sidecar dhk2; then
+        check "without the volume a new container gets new host keys" t_other_keys dhk2
+    else
+        not_ok "without the volume a new container gets new host keys"
+    fi
+else
+    not_ok "the entrypoint generates all three host key types into the volume"
+fi
+
+# A key file already in /etc/ssh (what bind-mounting a key file there does) is kept.
+if docker create --label "$LABEL" --network none --name dpre "${SIDECAR_OPTS[@]}" -e SSH_AUTHORIZED_KEYS="$PUBKEY" "$IMAGE" sshd >/dev/null &&
+    run -v "$HOSTKEYS:/keys:ro" --entrypoint tar "$IMAGE" -C /keys -cf - ssh_host_ed25519_key ssh_host_ed25519_key.pub | docker cp - dpre:/etc/ssh/ &&
+    docker start dpre >/dev/null && wait_listening dpre; then
+    check "a host key placed in /etc/ssh is used as it is" t_placed_key
+else
+    not_ok "a host key placed in /etc/ssh is used as it is"
+fi
+
+# --- ELF hardening audit --------------------------------------------------------------------
+
+# Nothing is compiled here: every ELF file belongs to a Wolfi package, which the audit reports
+# but does not fail. It does fail on setuid/setgid files and when no ELF file is found at all.
+if [ -x kit/elf-audit.sh ]; then
+    check "kit/elf-audit.sh passes" kit/elf-audit.sh "$IMAGE"
+else
+    not_ok "kit/elf-audit.sh is vendored and executable"
+fi
+
+finish

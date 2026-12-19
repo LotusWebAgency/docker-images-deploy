@@ -1,0 +1,96 @@
+#!/bin/sh
+set -e
+
+# ============================================================
+# SSH-Rsync Sidecar Container Entrypoint
+# ============================================================
+
+RSYNC_USER="${RSYNC_USER:-rsync}"
+RSYNC_UID="${RSYNC_UID:-1000}"
+RSYNC_GID="${RSYNC_GID:-1000}"
+SSH_PORT="${SSH_PORT:-22}"
+
+# --- Validate required environment ---
+if [ -z "${SSH_AUTHORIZED_KEYS}" ]; then
+    echo "ERROR: SSH_AUTHORIZED_KEYS environment variable is required."
+    echo "Provide one or more SSH public keys (one per line)."
+    exit 1
+fi
+
+# --- Create group and user ---
+# (no getent here: Wolfi's busybox has none, so /etc/group and /etc/passwd are read directly)
+if ! grep -q "^${RSYNC_USER}:" /etc/group; then
+    echo "Creating group '${RSYNC_USER}' (GID ${RSYNC_GID})..."
+    addgroup -g "${RSYNC_GID}" "${RSYNC_USER}"
+fi
+
+if ! grep -q "^${RSYNC_USER}:" /etc/passwd; then
+    echo "Creating user '${RSYNC_USER}' (UID ${RSYNC_UID})..."
+    adduser -D -u "${RSYNC_UID}" -G "${RSYNC_USER}" -h "/home/${RSYNC_USER}" -s /bin/sh "${RSYNC_USER}"
+fi
+
+# Set password to disabled (not locked — locked accounts are rejected by sshd)
+# '*' means no valid password, but account is not locked (shadow's usermod is not installed)
+sed -i "s/^\(${RSYNC_USER}\):[^:]*:/\1:*:/" /etc/shadow 2>/dev/null || true
+
+# --- Set up SSH authorized keys ---
+SSH_DIR="/home/${RSYNC_USER}/.ssh"
+mkdir -p "${SSH_DIR}"
+
+echo "${SSH_AUTHORIZED_KEYS}" | tr -d '\r' > "${SSH_DIR}/authorized_keys"
+
+chown -R "${RSYNC_UID}:${RSYNC_GID}" "/home/${RSYNC_USER}"
+chmod 700 "${SSH_DIR}"
+chmod 600 "${SSH_DIR}/authorized_keys"
+
+KEY_COUNT=$(grep -c '^ssh-' "${SSH_DIR}/authorized_keys" 2>/dev/null || echo "0")
+echo "Installed ${KEY_COUNT} SSH public key(s) for user '${RSYNC_USER}'."
+
+# --- Generate host keys if missing ---
+# A volume mounted at /etc/ssh/keys keeps the host keys across containers; sshd reads them
+# through symlinks in /etc/ssh. Without it, keys live in /etc/ssh itself (individual key
+# files can be bind-mounted there).
+KEY_DIR=/etc/ssh
+if [ -d /etc/ssh/keys ]; then
+    KEY_DIR=/etc/ssh/keys
+fi
+
+if [ ! -f "${KEY_DIR}/ssh_host_ed25519_key" ]; then
+    echo "Generating ED25519 host key..."
+    ssh-keygen -t ed25519 -f "${KEY_DIR}/ssh_host_ed25519_key" -N ""
+fi
+
+if [ ! -f "${KEY_DIR}/ssh_host_rsa_key" ]; then
+    echo "Generating RSA host key..."
+    ssh-keygen -t rsa -b 4096 -f "${KEY_DIR}/ssh_host_rsa_key" -N ""
+fi
+
+if [ ! -f "${KEY_DIR}/ssh_host_ecdsa_key" ]; then
+    echo "Generating ECDSA host key..."
+    ssh-keygen -t ecdsa -b 521 -f "${KEY_DIR}/ssh_host_ecdsa_key" -N ""
+fi
+
+# Fix permissions on host keys (in case they were mounted from a volume)
+chmod 600 "${KEY_DIR}"/ssh_host_*_key 2>/dev/null || true
+
+if [ "${KEY_DIR}" != /etc/ssh ]; then
+    for key in "${KEY_DIR}"/ssh_host_*_key; do
+        ln -sf "${key}" "/etc/ssh/$(basename "${key}")"
+        ln -sf "${key}.pub" "/etc/ssh/$(basename "${key}").pub"
+    done
+fi
+
+# --- Configure SSH port ---
+if [ "${SSH_PORT}" != "22" ]; then
+    echo "Configuring SSH to listen on port ${SSH_PORT}..."
+    sed -i "s/^Port 22$/Port ${SSH_PORT}/" /etc/ssh/sshd_config
+fi
+
+# --- Ensure runtime directory exists ---
+mkdir -p /var/run/sshd
+
+# --- Start sshd ---
+echo "Starting sshd on port ${SSH_PORT}..."
+echo "User '${RSYNC_USER}' (UID=${RSYNC_UID}, GID=${RSYNC_GID}) is ready for SSH connections."
+
+exec /usr/sbin/sshd -D -e

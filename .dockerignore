@@ -1,0 +1,11 @@
+.git
+.github
+.claude
+.env
+.env.*
+*.md
+LICENSE
+tests.sh
+.trivyignore
+test-results
+*.log

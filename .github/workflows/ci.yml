@@ -1,0 +1,114 @@
+name: ci
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+  schedule:
+    - cron: "10 5 * * 1" # weekly rebuild: fresh Wolfi base and packages
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  # The pinned Wolfi digest must carry Chainguard's keyless signature before anything builds on
+  # it. Identity and issuer are the ones Chainguard documents for its public images (the
+  # "Provenance" tab of https://images.chainguard.dev/directory/image/wolfi-base).
+  verify-base:
+    name: verify base image signature
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Cosign
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+        with:
+          cosign-release: v3.1.7
+
+      - name: Verify the pinned base digest
+        run: |
+          set -euo pipefail
+          refs="$(grep -ohE 'cgr\.dev/chainguard/wolfi-base:[^@" ]+@sha256:[a-f0-9]{64}' Dockerfile | sort -u)"
+          [ -n "$refs" ] || { echo "no pinned wolfi-base reference found in the Dockerfile" >&2; exit 1; }
+          while read -r ref; do
+            echo "verifying ${ref%%:*}@${ref##*@}"
+            for attempt in 1 2 3; do
+              cosign verify "${ref%%:*}@${ref##*@}" \
+                --certificate-identity-regexp '^https://github\.com/chainguard-images/images/\.github/workflows/release\.yaml@refs/heads/main$' \
+                --certificate-oidc-issuer https://token.actions.githubusercontent.com >/dev/null && break
+              [ "$attempt" -lt 3 ] || exit 1
+              sleep $((attempt * 10))
+            done
+          done <<<"$refs"
+
+  build:
+    name: build
+    needs: verify-base
+    # switch to @v1 (and the LotusWebAgency mirror, which `secrets: inherit` needs) when the kit is released
+    uses: vdementev/docker-workflows/.github/workflows/build-image.yml@feat/family-kit
+    permissions:
+      contents: read
+      id-token: write
+    with:
+      namespace: lotuswebagency
+      image: deploy
+      # Docker Hub credentials are secrets of the `release` environment, which
+      # only `main` may enter; the job enters it only when it publishes, so
+      # pull requests never see them.
+      environment: release
+      push: ${{ github.event_name != 'pull_request' }}
+      platforms: linux/amd64,linux/arm64
+      # Every Wolfi package floats, so also fail on anything in CISA's KEV catalog (fixable or
+      # not) and on AGPL licenses, beyond the shared fixable CRITICAL/HIGH gate.
+      kev-gate: true
+      license-gate: true
+      # Nothing here is compiled, so there is no -v3 leg. The audit covers the Wolfi-packaged
+      # ELF files (reported) and fails on setuid/setgid bits.
+      elf-audit: true
+      # <version> and <major.minor> come from version-command; <major> is the one tag the shared
+      # workflow cannot derive. tests.sh fails when it no longer matches the docker-cli major.
+      tags: |
+        type=raw,value=latest
+        type=raw,value=29
+      # $IMAGE is set by the reusable workflow.
+      test-command: ./tests.sh
+      # arm64 runs under QEMU: tool versions, plugins, and one sshd + rsync round trip.
+      arm64-smoke: TESTS=smoke ./tests.sh
+      # docker-cli is an unpinned Wolfi package, so the version tags are read back out of the
+      # image that just passed the tests (29.10.2 and 29.10).
+      version-command: docker run --rm --network none --entrypoint docker "$IMAGE" --version | sed -E 's/^Docker version ([0-9.]+).*/\1/'
+      labels: |
+        org.opencontainers.image.title=deploy
+        org.opencontainers.image.description=CI deploy toolbox on Wolfi: docker, buildx, compose, ssh, rsync, curl, jq, yq, crane and git, plus an ssh/rsync sidecar mode.
+        org.opencontainers.image.url=https://hub.docker.com/r/lotuswebagency/deploy
+        org.opencontainers.image.documentation=${{ github.server_url }}/${{ github.repository }}#readme
+        org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+        org.opencontainers.image.revision=${{ github.sha }}
+        org.opencontainers.image.vendor=Lotus Web Agency
+        org.opencontainers.image.authors=Vasilii Dementev https://vasiliidementev.com
+        org.opencontainers.image.licenses=MIT
+    # Environment secrets resolve in the called job only when the caller inherits secrets
+    # (actions/runner#4453), and inherit works only within one organization, hence the
+    # LotusWebAgency mirror of the workflows once this switches to @v1.
+    secrets: inherit
+
+  # The overview is documentation, so one failed build must not keep it stale on Docker Hub.
+  sync-description:
+    if: ${{ !cancelled() && github.event_name != 'pull_request' }}
+    needs: build
+    # switch to @v1 when the kit is released
+    uses: vdementev/docker-workflows/.github/workflows/sync-description.yml@feat/family-kit
+    with:
+      namespace: lotuswebagency
+      image: deploy
+      environment: release
+      short-description: "CI toolbox: docker, buildx, compose, ssh, rsync, jq, yq, crane. Also the ssh/rsync sidecar."
+    secrets: inherit

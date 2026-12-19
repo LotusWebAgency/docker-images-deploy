@@ -1,0 +1,100 @@
+# Support and lifecycle
+
+Image: [`lotuswebagency/deploy`](https://hub.docker.com/r/lotuswebagency/deploy).
+Platforms: `linux/amd64`, `linux/arm64`. Usage and configuration are in [README.md](README.md).
+
+## Tags
+
+The version is the docker-cli version, as with `docker:cli`.
+
+| Tag | Contents |
+|---|---|
+| `latest` | The newest build. Moves on every merge to `main` and on the weekly rebuild. |
+| `29` | The newest build on docker-cli 29. |
+| `29.10`, `29.10.2` | The newest patch release of that docker-cli minor, or that exact version (examples), republished in place, with a new digest and the same tag, while it is current. |
+
+Version tags are read out of the built image (`docker --version`) after the tests and the Trivy gate.
+A tag cannot claim a version the image does not run. The major tag is set in `ci.yml` and `tests.sh`
+fails when it no longer matches the docker-cli major: when Wolfi moves to docker-cli 30, the `29` tag
+stays pullable but stops moving, and `30` and the `30.x` tags start.
+
+There are no `-v3` tags: nothing in this image is compiled.
+
+## What "supported" means
+
+A tag is supported while it is being rebuilt. `latest`, the major tag and the version tags of the
+docker-cli release currently in Wolfi are rebuilt weekly (Mondays, about 05:10 UTC) and on every merge
+to `main`. Once Wolfi's `docker-cli` moves to a newer minor, the tags of the old minor stop moving.
+They stay pullable but get no further rebuilds or CVE fixes. There is no long-term support line.
+
+## Floating packages
+
+docker-cli, buildx, compose, OpenSSH, rsync, curl, jq, yq, crane, git and bash are unversioned Wolfi
+packages, and the Wolfi base digest moves whenever a release pass refreshes it. A rebuild takes
+whatever Wolfi currently ships, so a tag can change a tool's minor or patch version without a change in
+this repository. Nothing publishes unless `tests.sh` and the Trivy gates pass first, but that is a check
+on the new build, not a promise of compatibility with your pipeline.
+
+To stay on one docker-cli minor, pin the `<major.minor>` tag. To get the exact bytes you tested, pin
+the digest:
+
+```dockerfile
+FROM lotuswebagency/deploy:29.10@sha256:...
+```
+
+## Platforms
+
+`linux/amd64` and `linux/arm64` are built from the same Dockerfile and published under the same tags.
+The CI gate (`tests.sh`, Trivy) runs against the amd64 build. `linux/arm64` runs the `TESTS=smoke`
+subset of `tests.sh` under QEMU emulation, which covers the tools and plugins but not an ssh
+connection: QEMU cannot run sshd's seccomp sandbox. The sidecar on arm64 hardware is not tested.
+
+## Patch cadence
+
+| Trigger | What happens |
+|---|---|
+| Pull request | Build, `tests.sh`, ELF audit, Trivy gate. Nothing is published. |
+| Merge to `main` | The same, then publish, SBOM, provenance, Cosign signature, and the Docker Hub description sync. |
+| Weekly rebuild | The same pipeline with no source change, to pick up new Wolfi packages. |
+| Fixable CRITICAL or HIGH finding | The build fails and nothing is published until it is fixed or accepted with a reason in `.trivyignore`. |
+
+## What is tested
+
+`tests.sh` gates every pull request. The groups of checks are in the [README](README.md#tests).
+
+Not covered by automated tests, and so not claimed as verified:
+
+- Builds, pushes and compose runs against a real Docker daemon.
+- The ssh and rsync sidecar on `linux/arm64`.
+- Other CI systems than the runner patterns in the README (`sh -c`, entrypoint override, script on
+  stdin, a `-t` container used with `docker exec`).
+
+## Breaking changes
+
+These are public interface: the sidecar environment variables (`SSH_AUTHORIZED_KEYS`, `RSYNC_USER`,
+`RSYNC_UID`, `RSYNC_GID`, `SSH_PORT`), the `sshd` command, port 22, the `/etc/ssh/keys` volume, the
+root user and the `sh` default command. Changes to them are called out in the pull request and covered
+by `tests.sh`.
+
+## Getting help
+
+Open an issue at
+[github.com/LotusWebAgency/deploy/issues](https://github.com/LotusWebAgency/deploy/issues).
+Security reports go through [SECURITY.md](SECURITY.md) instead.
+
+## More images from Lotus Web Agency
+
+| Image | What it does |
+|---|---|
+| [`lotuswebagency/php`](https://hub.docker.com/r/lotuswebagency/php) — [source](https://github.com/LotusWebAgency/php) | PHP 7.0 → 8.5 compiled from source on Wolfi, hardened and signed — successor to the deprecated `dementev/php-fpm-with-ext` |
+| [`lotuswebagency/mysql-percona`](https://hub.docker.com/r/lotuswebagency/mysql-percona) — [source](https://github.com/LotusWebAgency/mysql-percona) | Percona Server for MySQL 8.4 and 9.7 LTS with XtraBackup, compiled from source with PGO and hardened |
+| [`lotuswebagency/nginx-nodejs`](https://hub.docker.com/r/lotuswebagency/nginx-nodejs) — [source](https://github.com/LotusWebAgency/nginx-nodejs) | Rootless Node.js runtime behind Nginx, with sanitized logs and optional Loki delivery |
+| [`lotuswebagency/angie`](https://hub.docker.com/r/lotuswebagency/angie) — [source](https://github.com/LotusWebAgency/angie) | Public-facing reverse proxy and TLS terminator — Angie, the nginx fork, with brotli, zstd and cache-purge |
+| [`lotuswebagency/nginx`](https://hub.docker.com/r/lotuswebagency/nginx) — [source](https://github.com/LotusWebAgency/nginx) | Static sites and SPAs behind that proxy — nginx mainline with brotli and a metrics endpoint |
+| [`lotuswebagency/adminer`](https://hub.docker.com/r/lotuswebagency/adminer) — [source](https://github.com/LotusWebAgency/adminer) | Adminer 6 with every driver it supports, for reaching any of the above |
+| [`lotuswebagency/deploy`](https://hub.docker.com/r/lotuswebagency/deploy) — [source](https://github.com/LotusWebAgency/deploy) | CI deploy toolbox on Wolfi: docker, buildx, compose, ssh, rsync, jq, yq, crane — plus an ssh/rsync sidecar |
+| [`lotuswebagency/postgres`](https://hub.docker.com/r/lotuswebagency/postgres) — [source](https://github.com/LotusWebAgency/postgres) | PostgreSQL 19 on Wolfi with pgvector and pg_cron, on the official image's entrypoint contract |
+
+Built and maintained by [Vasilii Dementev](https://vasiliidementev.com) at
+[Lotus Web Agency](https://lotuswebagency.com/). All our open-source work:
+[lotuswebagency.com/open-source](https://lotuswebagency.com/open-source/).
