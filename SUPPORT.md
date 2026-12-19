@@ -11,7 +11,7 @@ The version is the docker-cli version, as with `docker:cli`.
 |---|---|
 | `latest` | The newest build. Moves on every merge to `main` and on the weekly rebuild. |
 | `29` | The newest build on docker-cli 29. |
-| `29.10`, `29.10.2` | The newest patch release of that docker-cli minor, or that exact version (examples), republished in place, with a new digest and the same tag, while it is current. |
+| `29.10.2` | The newest patch release of that docker-cli minor, or that exact version (examples), republished in place, with a new digest and the same tag, while it is current. |
 
 Version tags are read out of the built image (`docker --version`) after the tests and the Trivy gate.
 A tag cannot claim a version the image does not run. The major tag is set in `ci.yml` and `tests.sh`
@@ -35,11 +35,11 @@ whatever Wolfi currently ships, so a tag can change a tool's minor or patch vers
 this repository. Nothing publishes unless `tests.sh` and the Trivy gates pass first, but that is a check
 on the new build, not a promise of compatibility with your pipeline.
 
-To stay on one docker-cli minor, pin the `<major.minor>` tag. To get the exact bytes you tested, pin
+To stay on one docker-cli major, pin the `<major>` tag or an exact version. To get the exact bytes you tested, pin
 the digest:
 
 ```dockerfile
-FROM lotuswebagency/deploy:29.10@sha256:...
+FROM lotuswebagency/deploy:29.10.2@sha256:...
 ```
 
 ## Platforms

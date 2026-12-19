@@ -41,7 +41,7 @@ cosign verify \
 
 The Wolfi base is pinned by digest and refreshed by hand in release passes. The weekly rebuild runs
 `apk upgrade` and picks up new Wolfi packages. Every tool floats with the Wolfi packages, so a rebuild
-can bring a new docker-cli, rsync or OpenSSH version. Pin a `<major.minor>` tag or a digest if you need
+can bring a new docker-cli, rsync or OpenSSH version. Pin an exact version tag or a digest if you need
 a fixed one.
 
 ## Controls in the image
