@@ -78,7 +78,8 @@ jobs:
         type=raw,value=latest
       # $IMAGE is set by the reusable workflow.
       test-command: ./tests.sh
-      # arm64 runs under QEMU: tool versions, plugins, and one sshd + rsync round trip.
+      # arm64 runs under QEMU: tool versions, plugins and the sidecar up to sshd listening and sshd -T;
+      # the ssh and rsync round trip is skipped there (QEMU cannot run sshd's seccomp sandbox).
       arm64-smoke: TESTS=smoke ./tests.sh
       # docker-cli is an unpinned Wolfi package, so the version tags are read back out of the
       # image that just passed the tests (29.10.2 and 29).

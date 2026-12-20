@@ -83,8 +83,9 @@ The data directory must already be writable by `RSYNC_UID`.
 
 Change the image name; CI scripts stay as they are. A sidecar needs `command: sshd` (or `deploy sshd`
 on the command line), because the default command is now a shell. The environment and port 22 are
-unchanged. The image is Wolfi with glibc instead of Alpine, and `pigz`, `lz4`, `zstd`, `nano` and `tree` are
-not included. The [README](https://github.com/LotusWebAgency/deploy#coming-from-dementevssh-rsync)
+unchanged. The image is Wolfi with glibc instead of Alpine. `pigz`, `lz4`, `zstd`, `nano` and `tree` are
+not included, busybox `wget`, `nc`, `telnet` and `netstat` are removed (use `curl`, or `apk add` what you
+need), and `tar` and `gzip` are busybox applets, not GNU. `dementev/ssh-rsync` stays available as it is. The [README](https://github.com/LotusWebAgency/deploy#coming-from-dementevssh-rsync)
 has the full table.
 
 ## Verify the image

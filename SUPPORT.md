@@ -11,12 +11,12 @@ The version is the docker-cli version, as with `docker:cli`.
 |---|---|
 | `latest` | The newest build. Moves on every merge to `main` and on the weekly rebuild. |
 | `29` | The newest build on docker-cli 29. |
-| `29.10.2` | The newest patch release of that docker-cli minor, or that exact version (examples), republished in place, with a new digest and the same tag, while it is current. |
+| `29.10.2` | That exact docker-cli version (example), republished in place, with a new digest and the same tag, while it is current. |
 
-Version tags are read out of the built image (`docker --version`) after the tests and the Trivy gate.
-A tag cannot claim a version the image does not run. The major tag is set in `ci.yml` and `tests.sh`
-fails when it no longer matches the docker-cli major: when Wolfi moves to docker-cli 30, the `29` tag
-stays pullable but stops moving, and `30` and the `30.x` tags start.
+There are no minor tags. Tags come from `version-tag-levels: major` in `ci.yml`: `latest`, `<major>` and
+the exact `<version>`. They are read out of the built image (`docker --version`) after the tests and
+the Trivy gate, so they name the docker-cli the image ran. When Wolfi moves to a new docker-cli major
+(30), that major gets its own tag, and the `29` tag stays pullable but stops moving.
 
 There are no `-v3` tags: nothing in this image is compiled.
 
@@ -24,7 +24,7 @@ There are no `-v3` tags: nothing in this image is compiled.
 
 A tag is supported while it is being rebuilt. `latest`, the major tag and the version tags of the
 docker-cli release currently in Wolfi are rebuilt weekly (Mondays, about 05:10 UTC) and on every merge
-to `main`. Once Wolfi's `docker-cli` moves to a newer minor, the tags of the old minor stop moving.
+to `main`. Once Wolfi's `docker-cli` moves to a newer version, the exact version tags of the old one stop moving, and the old major tag stops moving once a new major starts.
 They stay pullable but get no further rebuilds or CVE fixes. There is no long-term support line.
 
 ## Floating packages

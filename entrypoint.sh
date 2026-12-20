@@ -19,14 +19,23 @@ fi
 
 # --- Create group and user ---
 # (no getent here: Wolfi's busybox has none, so /etc/group and /etc/passwd are read directly)
+# A GID that another group already holds (nonroot, users, ...) is reused as the primary group.
+# A UID already taken by another user is not: RSYNC_UID must be free.
+RSYNC_GROUP="${RSYNC_USER}"
 if ! grep -q "^${RSYNC_USER}:" /etc/group; then
-    echo "Creating group '${RSYNC_USER}' (GID ${RSYNC_GID})..."
-    addgroup -g "${RSYNC_GID}" "${RSYNC_USER}"
+    existing_group="$(sed -n "s/^\([^:]*\):[^:]*:${RSYNC_GID}:.*/\1/p" /etc/group | head -n 1)"
+    if [ -n "${existing_group}" ]; then
+        echo "GID ${RSYNC_GID} already belongs to group '${existing_group}'; using it for '${RSYNC_USER}'."
+        RSYNC_GROUP="${existing_group}"
+    else
+        echo "Creating group '${RSYNC_USER}' (GID ${RSYNC_GID})..."
+        addgroup -g "${RSYNC_GID}" "${RSYNC_USER}"
+    fi
 fi
 
 if ! grep -q "^${RSYNC_USER}:" /etc/passwd; then
     echo "Creating user '${RSYNC_USER}' (UID ${RSYNC_UID})..."
-    adduser -D -u "${RSYNC_UID}" -G "${RSYNC_USER}" -h "/home/${RSYNC_USER}" -s /bin/sh "${RSYNC_USER}"
+    adduser -D -u "${RSYNC_UID}" -G "${RSYNC_GROUP}" -h "/home/${RSYNC_USER}" -s /bin/sh "${RSYNC_USER}"
 fi
 
 # Set password to disabled (not locked — locked accounts are rejected by sshd)
@@ -55,37 +64,38 @@ echo "Installed ${KEY_COUNT} SSH public key(s) for user '${RSYNC_USER}'."
 
 # --- Generate host keys if missing ---
 # A volume mounted at /etc/ssh/keys keeps the host keys across containers; sshd reads them
-# through symlinks in /etc/ssh. Without it, keys live in /etc/ssh itself (individual key
-# files can be bind-mounted there).
+# through symlinks in /etc/ssh. Without it, keys live in /etc/ssh itself. A key file that is
+# already in /etc/ssh and is not one of those symlinks (a bind mount, say) is used as it is, and
+# that type is neither generated nor linked.
 KEY_DIR=/etc/ssh
 if [ -d /etc/ssh/keys ]; then
     KEY_DIR=/etc/ssh/keys
 fi
 
-if [ ! -f "${KEY_DIR}/ssh_host_ed25519_key" ]; then
-    echo "Generating ED25519 host key..."
-    ssh-keygen -t ed25519 -f "${KEY_DIR}/ssh_host_ed25519_key" -N ""
-fi
+host_key() {
+    type="$1"
+    shift
+    name="ssh_host_${type}_key"
+    if [ "${KEY_DIR}" != /etc/ssh ] && [ -e "/etc/ssh/${name}" ] && [ ! -L "/etc/ssh/${name}" ]; then
+        echo "Using the ${type} host key already in /etc/ssh."
+        chmod 600 "/etc/ssh/${name}" 2>/dev/null || true
+        return
+    fi
+    if [ ! -f "${KEY_DIR}/${name}" ]; then
+        echo "Generating ${type} host key..."
+        ssh-keygen -t "${type}" "$@" -f "${KEY_DIR}/${name}" -N ""
+    fi
+    # Fix permissions on host keys (in case they were mounted from a volume)
+    chmod 600 "${KEY_DIR}/${name}" 2>/dev/null || true
+    if [ "${KEY_DIR}" != /etc/ssh ]; then
+        ln -sf "${KEY_DIR}/${name}" "/etc/ssh/${name}"
+        ln -sf "${KEY_DIR}/${name}.pub" "/etc/ssh/${name}.pub"
+    fi
+}
 
-if [ ! -f "${KEY_DIR}/ssh_host_rsa_key" ]; then
-    echo "Generating RSA host key..."
-    ssh-keygen -t rsa -b 4096 -f "${KEY_DIR}/ssh_host_rsa_key" -N ""
-fi
-
-if [ ! -f "${KEY_DIR}/ssh_host_ecdsa_key" ]; then
-    echo "Generating ECDSA host key..."
-    ssh-keygen -t ecdsa -b 521 -f "${KEY_DIR}/ssh_host_ecdsa_key" -N ""
-fi
-
-# Fix permissions on host keys (in case they were mounted from a volume)
-chmod 600 "${KEY_DIR}"/ssh_host_*_key 2>/dev/null || true
-
-if [ "${KEY_DIR}" != /etc/ssh ]; then
-    for key in "${KEY_DIR}"/ssh_host_*_key; do
-        ln -sf "${key}" "/etc/ssh/$(basename "${key}")"
-        ln -sf "${key}.pub" "/etc/ssh/$(basename "${key}").pub"
-    done
-fi
+host_key ed25519
+host_key rsa -b 4096
+host_key ecdsa -b 521
 
 # --- Configure SSH port ---
 if [ "${SSH_PORT}" != "22" ]; then

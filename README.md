@@ -3,7 +3,8 @@
 A CI deploy toolbox on Wolfi: the Docker CLI with buildx and compose, ssh and rsync, curl, jq, yq,
 crane, git and bash in one image. It runs as root with a shell as the default command, like
 `docker:cli`, so it drops into GitLab CI and GitHub Actions jobs. `deploy sshd` turns the same
-image into an SSH/rsync sidecar that gives other containers' volumes key-only SSH access (rsync and sftp).
+image into an SSH/rsync sidecar that gives other containers' volumes key-only SSH access. The session user
+gets a shell, so treat a sidecar key as shell access, not just rsync and sftp.
 It replaces [`dementev/ssh-rsync`](https://github.com/vdementev/docker-alpine-ssh-rsync).
 
 Docker Hub: [`lotuswebagency/deploy`](https://hub.docker.com/r/lotuswebagency/deploy).
@@ -30,8 +31,8 @@ The version is the docker-cli version, as with `docker:cli`.
 | `29` | The newest build on docker-cli 29. |
 | `29.10.2` | That exact docker-cli version (example), republished in place while it is current. |
 
-Version tags are read out of the built image (`docker --version`) after the tests, so a tag cannot
-claim a version the image does not contain. There are no `-v3` tags: nothing here is compiled.
+Version tags are read out of the built image (`docker --version`) after the tests, so they name
+the docker-cli version that image ran. There are no `-v3` tags: nothing here is compiled.
 Platforms: `linux/amd64` and `linux/arm64`.
 
 ## What is inside
@@ -111,7 +112,15 @@ rsync -avz -e "ssh -p 2222" ./local-files/ rsync@localhost:/data/
 | `RSYNC_GID` | `1000` | GID of the created user |
 | `SSH_PORT` | `22` | Port sshd listens on inside the container |
 
-The volume's directory must already be writable by `RSYNC_UID`. The sidecar does not chown it.
+The volume's directory must already be writable by `RSYNC_UID`. The sidecar does not chown it, but it
+does recursively chown `/home/<RSYNC_USER>` on every start, so do not mount data there.
+
+`RSYNC_GID` may name a group that already exists in the image: the user then gets that group as its
+primary group. `RSYNC_UID` must be unused; a taken UID stops the start.
+
+The session user has `/bin/sh` and the image's tools (`docker`, `curl`, `git`, `rsync`), inherited from
+`ssh-rsync`. `AllowUsers`, key-only auth and disabled forwarding limit who gets in, not what a key can do
+once in. Treat every key in `SSH_AUTHORIZED_KEYS` as shell access to the container and its volumes.
 
 ### Compose
 
@@ -151,7 +160,8 @@ recreated container generates new ones and clients see a host key mismatch.
   them into `/etc/ssh`. Keys survive restarts and recreating the container; `tests.sh` checks both.
 - **Key files in `/etc/ssh`.** Key files already present in `/etc/ssh` (a bind mount of
   `ssh_host_ed25519_key` and its `.pub`, for instance) are used as they are; only the missing types are
-  generated.
+  generated. Combined with a volume at `/etc/ssh/keys`, a type that has a key file in `/etc/ssh` is
+  neither generated nor linked into the volume; the other types are.
 
 ### Hardened run
 
@@ -190,11 +200,10 @@ Provenance, signatures and what the pipeline checks: [SECURITY.md](SECURITY.md).
 
 ## Coming from dementev/ssh-rsync
 
-`dementev/ssh-rsync` stays pullable with its current content, but no longer gets rebuilds. Move to
-`lotuswebagency/deploy`.
+`dementev/ssh-rsync` stays available as it is; new work happens in `lotuswebagency/deploy`.
 
 **Used as a CI client** (the "Legacy Use" section of the old README, and every GitLab job calling
-`ssh`, `ssh-keyscan`, `rsync` or `ping`): change the image name; the script stays.
+`ssh`, `ssh-keyscan`, `rsync` or `ping`): change the image name. The script stays, apart from the tools listed below.
 
 ```diff
 -  image: dementev/ssh-rsync:latest
@@ -223,12 +232,15 @@ An existing `command: /entrypoint.sh` keeps working: the image entrypoint runs i
 | Host-key volume | documented at `/etc/ssh/keys`, but the entrypoint wrote the keys to `/etc/ssh`, so the volume stayed empty | `/etc/ssh/keys` holds the keys |
 | Added | | `docker` with `buildx` and `compose`, `jq`, `yq`, `crane`, `git`, `bash` |
 | Not included | | `pigz`, `lz4`, `zstd`, `nano`, `tree` and Alpine's `coreutils` and `findutils` (busybox applets stand in; `apk add` the rest) |
+| Network tools | busybox `wget`, `nc`, `telnet` and `netstat` | removed on purpose; use `curl` (it replaces `wget`), or `apk add` the one you need |
+| Archives | `tar` and `gzip` | busybox `tar` and `gzip` applets, not GNU; `apk add tar gzip` for GNU |
 | Hardening | | no setuid bits, login and network applets removed, tested with `--read-only --cap-drop ALL` and a capability list for the sidecar |
 
 The sidecar entrypoint is the old one with two portability changes: it reads `/etc/passwd` and
 `/etc/group` with `grep` because Wolfi's busybox has no `getent`, and it disables the new account's
-password with `sed` on `/etc/shadow` because `usermod` is not installed. The `/etc/ssh/keys` handling
-is the one addition.
+password with `sed` on `/etc/shadow` because `usermod` is not installed. It also adds the
+`/etc/ssh/keys` handling, an `AllowUsers` line for the session user, a warning when
+`SSH_AUTHORIZED_KEYS` holds no usable key, and reuse of an existing group for `RSYNC_GID`.
 
 ## Tests
 

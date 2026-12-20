@@ -153,13 +153,13 @@ wait_listening() {
     docker logs "$1" 2>&1 | tail -n 20 >&2
     return 1
 }
-# sidecar <name> [docker-run-options...]: starts `deploy sshd` and waits until it listens.
+# sidecar <name> [docker-run-options...]: starts `deploy sshd` (or $SIDECAR_CMD) and waits until it listens.
 sidecar() {
     local name="$1"
     shift
     docker run -d --label "$LABEL" --network none --name "$name" "${SIDECAR_OPTS[@]}" \
         -e SSH_AUTHORIZED_KEYS="$PUBKEY" -e RSYNC_UID="$RSYNC_TEST_UID" -e RSYNC_GID="$RSYNC_TEST_UID" \
-        "$@" "$IMAGE" sshd >/dev/null
+        "$@" "$IMAGE" "${SIDECAR_CMD:-sshd}" >/dev/null
     wait_listening "$name"
 }
 # client <sidecar> [docker-run-options...] <image> <command...>: runs in a client container that
@@ -284,8 +284,42 @@ if sidecar dsrv2-$$ -e RSYNC_USER=deployer -e RSYNC_UID=2000 -e RSYNC_GID=2001 -
     check "RSYNC_USER, RSYNC_UID, RSYNC_GID and SSH_PORT are honored" t_custom_user
     docker restart dsrv2-$$ >/dev/null
     check "the sidecar restarts with its user already created" wait_listening dsrv2-$$ 2
+    check "login still works after a restart (keys persisted)" t_custom_user
 else
     not_ok "RSYNC_USER, RSYNC_UID, RSYNC_GID and SSH_PORT are honored"
+fi
+
+# The pre-lotuswebagency way to start the sidecar.
+t_legacy_command() { [ "$(client dleg-$$ -e PORT=22 "$IMAGE" sh -c "$LOGIN"'; ssh -o BatchMode=yes rsync@127.0.0.1 id -u')" = "$RSYNC_TEST_UID" ]; }
+if SIDECAR_CMD=/entrypoint.sh sidecar dleg-$$ -v "$HOSTKEYS:/etc/ssh/keys"; then
+    check "command: /entrypoint.sh still starts the sidecar and accepts a login" t_legacy_command
+else
+    not_ok "command: /entrypoint.sh still starts the sidecar and accepts a login"
+fi
+
+# No RSYNC_UID or RSYNC_GID given: the image defaults (1000) apply.
+t_default_ids() {
+    [ "$(docker exec ddef-$$ sh -c 'id -u rsync; id -g rsync')" = "1000
+1000" ] &&
+        [ "$(client ddef-$$ -e PORT=22 "$IMAGE" sh -c "$LOGIN"'; ssh -o BatchMode=yes rsync@127.0.0.1 id -u')" = 1000 ]
+}
+if docker run -d --label "$LABEL" --network none --name ddef-$$ "${SIDECAR_OPTS[@]}" \
+    -e SSH_AUTHORIZED_KEYS="$PUBKEY" -v "$HOSTKEYS:/etc/ssh/keys" "$IMAGE" sshd >/dev/null && wait_listening ddef-$$; then
+    check "a sidecar with the default RSYNC_UID and RSYNC_GID (1000) starts and accepts a login" t_default_ids
+else
+    not_ok "a sidecar with the default RSYNC_UID and RSYNC_GID (1000) starts and accepts a login"
+fi
+
+# RSYNC_GID that a group in the image already holds is reused, not a startup failure.
+BASE_GID="$(run "$IMAGE" sh -c 'grep -v ":0:" /etc/group | head -n 1 | cut -d: -f3')"
+BASE_GROUP="$(run "$IMAGE" sh -c "grep \":${BASE_GID}:\" /etc/group | head -n 1 | cut -d: -f1")"
+t_existing_gid() {
+    [ "$(docker exec dgid-$$ id -g rsync)" = "$BASE_GID" ] && [ "$(docker exec dgid-$$ id -gn rsync)" = "$BASE_GROUP" ]
+}
+if [ -n "$BASE_GID" ] && sidecar dgid-$$ -e RSYNC_GID="$BASE_GID" -v "$HOSTKEYS:/etc/ssh/keys"; then
+    check "an RSYNC_GID that already exists in the image (${BASE_GID}, ${BASE_GROUP}) is reused" t_existing_gid
+else
+    not_ok "an RSYNC_GID that already exists in the image (${BASE_GID}, ${BASE_GROUP}) is reused"
 fi
 
 # --- host keys ------------------------------------------------------------------------------
@@ -333,6 +367,25 @@ if docker create --label "$LABEL" --network none --name dpre-$$ "${SIDECAR_OPTS[
     check "a host key placed in /etc/ssh is used as it is" t_placed_key
 else
     not_ok "a host key placed in /etc/ssh is used as it is"
+fi
+
+# A key file in /etc/ssh together with a volume at /etc/ssh/keys: the placed type is used as it is
+# and left out of the volume; the other types are generated into the volume and linked.
+HK3="$(new_volume hk3)"
+t_placed_with_volume() {
+    local want
+    want="$(run -v "$HOSTKEYS:/keys:ro" "$IMAGE" ssh-keygen -lf /keys/ssh_host_ed25519_key.pub | awk '{print $2}')"
+    [ "$(docker exec dmix-$$ ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub | awk '{print $2}')" = "$want" ] &&
+        docker exec dmix-$$ sh -c '! test -L /etc/ssh/ssh_host_ed25519_key && ! test -e /etc/ssh/keys/ssh_host_ed25519_key &&
+            test -L /etc/ssh/ssh_host_rsa_key && test -f /etc/ssh/keys/ssh_host_rsa_key && test -f /etc/ssh/keys/ssh_host_ecdsa_key'
+}
+if docker create --label "$LABEL" --network none --name dmix-$$ "${SIDECAR_OPTS[@]}" -v "$HK3:/etc/ssh/keys" \
+    -e SSH_AUTHORIZED_KEYS="$PUBKEY" "$IMAGE" sshd >/dev/null &&
+    run -v "$HOSTKEYS:/keys:ro" --entrypoint tar "$IMAGE" -C /keys -cf - ssh_host_ed25519_key ssh_host_ed25519_key.pub | docker cp - dmix-$$:/etc/ssh/ &&
+    docker start dmix-$$ >/dev/null && wait_listening dmix-$$; then
+    check "a host key placed in /etc/ssh next to a /etc/ssh/keys volume is used and the sidecar keeps running" t_placed_with_volume
+else
+    not_ok "a host key placed in /etc/ssh next to a /etc/ssh/keys volume is used and the sidecar keeps running"
 fi
 
 finish
