@@ -52,8 +52,7 @@ jobs:
   build:
     name: build
     needs: verify-base
-    # switch to @v1 (and the LotusWebAgency mirror, which `secrets: inherit` needs) when the kit is released
-    uses: vdementev/docker-workflows/.github/workflows/build-image.yml@feat/family-kit
+    uses: LotusWebAgency/docker-workflows/.github/workflows/build-image.yml@v1
     permissions:
       contents: read
       id-token: write
@@ -103,8 +102,7 @@ jobs:
   sync-description:
     if: ${{ !cancelled() && github.event_name != 'pull_request' }}
     needs: build
-    # switch to @v1 when the kit is released
-    uses: vdementev/docker-workflows/.github/workflows/sync-description.yml@feat/family-kit
+    uses: LotusWebAgency/docker-workflows/.github/workflows/sync-description.yml@v1
     with:
       namespace: lotuswebagency
       image: deploy
