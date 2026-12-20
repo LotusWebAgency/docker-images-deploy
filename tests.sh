@@ -284,7 +284,7 @@ if sidecar dsrv2-$$ -e RSYNC_USER=deployer -e RSYNC_UID=2000 -e RSYNC_GID=2001 -
     check "RSYNC_USER, RSYNC_UID, RSYNC_GID and SSH_PORT are honored" t_custom_user
     docker restart dsrv2-$$ >/dev/null
     check "the sidecar restarts with its user already created" wait_listening dsrv2-$$ 2
-    check "login still works after a restart (keys persisted)" t_custom_user
+    check "login still works after a restart" t_custom_user
 else
     not_ok "RSYNC_USER, RSYNC_UID, RSYNC_GID and SSH_PORT are honored"
 fi
