@@ -52,7 +52,7 @@ jobs:
   build:
     name: build
     needs: verify-base
-    uses: LotusWebAgency/docker-workflows/.github/workflows/build-image.yml@v1
+    uses: LotusWebAgency/docker-images-workflows/.github/workflows/build-image.yml@v1
     permissions:
       contents: read
       id-token: write
@@ -103,7 +103,7 @@ jobs:
   sync-description:
     if: ${{ !cancelled() && github.event_name != 'pull_request' }}
     needs: build
-    uses: LotusWebAgency/docker-workflows/.github/workflows/sync-description.yml@v1
+    uses: LotusWebAgency/docker-images-workflows/.github/workflows/sync-description.yml@v1
     with:
       namespace: lotuswebagency
       image: deploy

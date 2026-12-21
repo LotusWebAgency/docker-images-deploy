@@ -20,8 +20,8 @@ It replaces `dementev/ssh-rsync`.
 - **Verifiable.** Trivy-gated (no fixable HIGH or CRITICAL findings), Cosign-signed, with an SBOM and
   SLSA provenance. Rebuilt weekly on a digest-pinned Wolfi base.
 
-[GitHub](https://github.com/LotusWebAgency/deploy) ·
-[Full documentation](https://github.com/LotusWebAgency/deploy#readme) ·
+[GitHub](https://github.com/LotusWebAgency/docker-images-deploy) ·
+[Full documentation](https://github.com/LotusWebAgency/docker-images-deploy#readme) ·
 [Lotus Web Agency](https://lotuswebagency.com/)
 
 ## Quick start
@@ -85,7 +85,7 @@ Change the image name; CI scripts stay as they are. A sidecar needs `command: ss
 on the command line), because the default command is now a shell. The environment and port 22 are
 unchanged. The image is Wolfi with glibc instead of Alpine. `pigz`, `lz4`, `zstd`, `nano` and `tree` are
 not included, busybox `wget`, `nc`, `telnet` and `netstat` are removed (use `curl`, or `apk add` what you
-need), and `tar` and `gzip` are busybox applets, not GNU. `dementev/ssh-rsync` stays available as it is. The [README](https://github.com/LotusWebAgency/deploy#coming-from-dementevssh-rsync)
+need), and `tar` and `gzip` are busybox applets, not GNU. `dementev/ssh-rsync` stays available as it is. The [README](https://github.com/LotusWebAgency/docker-images-deploy#coming-from-dementevssh-rsync)
 has the full table.
 
 ## Verify the image
@@ -93,12 +93,12 @@ has the full table.
 ```sh
 cosign verify lotuswebagency/deploy:latest \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com \
-  --certificate-identity-regexp '^https://github\.com/LotusWebAgency/docker-workflows/\.github/workflows/build-image\.yml@' \
-  --certificate-github-workflow-repository LotusWebAgency/deploy
+  --certificate-identity-regexp '^https://github\.com/LotusWebAgency/docker-images-workflows/\.github/workflows/build-image\.yml@' \
+  --certificate-github-workflow-repository LotusWebAgency/docker-images-deploy
 ```
 
-Issues and pull requests: [GitHub](https://github.com/LotusWebAgency/deploy). Security reports:
-[SECURITY.md](https://github.com/LotusWebAgency/deploy/blob/main/SECURITY.md). Packaging is MIT
+Issues and pull requests: [GitHub](https://github.com/LotusWebAgency/docker-images-deploy). Security reports:
+[SECURITY.md](https://github.com/LotusWebAgency/docker-images-deploy/blob/main/SECURITY.md). Packaging is MIT
 licensed; Docker, OpenSSH, rsync and the other bundled tools keep their own licenses.
 
 ## Related images
@@ -107,13 +107,13 @@ The Lotus Web Agency image family on Docker Hub:
 
 | Image | What it does |
 |---|---|
-| [`lotuswebagency/php`](https://hub.docker.com/r/lotuswebagency/php) — [source](https://github.com/LotusWebAgency/php) | PHP 7.0 to 8.5 compiled from source on Wolfi, hardened and signed |
-| [`lotuswebagency/mysql-percona`](https://hub.docker.com/r/lotuswebagency/mysql-percona) — [source](https://github.com/LotusWebAgency/mysql-percona) | Percona Server for MySQL 8.4 and 9.7 LTS with XtraBackup, compiled from source with PGO and hardened |
-| [`lotuswebagency/nginx-nodejs`](https://hub.docker.com/r/lotuswebagency/nginx-nodejs) — [source](https://github.com/LotusWebAgency/nginx-nodejs) | Rootless Node.js runtime behind Nginx, with sanitized logs and optional Loki delivery |
-| [`lotuswebagency/angie`](https://hub.docker.com/r/lotuswebagency/angie) — [source](https://github.com/LotusWebAgency/angie) | Public-facing reverse proxy and TLS terminator: Angie, the nginx fork, with brotli, zstd and cache-purge |
-| [`lotuswebagency/nginx`](https://hub.docker.com/r/lotuswebagency/nginx) — [source](https://github.com/LotusWebAgency/nginx) | nginx mainline for static sites and SPAs behind that proxy |
-| [`lotuswebagency/adminer`](https://hub.docker.com/r/lotuswebagency/adminer) — [source](https://github.com/LotusWebAgency/adminer) | Adminer 6 with ten database drivers and native dumps and restores, for reaching the databases above |
-| [`lotuswebagency/deploy`](https://hub.docker.com/r/lotuswebagency/deploy) — [source](https://github.com/LotusWebAgency/deploy) | Docker CLI, buildx, compose, ssh, rsync and friends for CI and deploy jobs, with an sshd sidecar mode |
-| [`lotuswebagency/postgres`](https://hub.docker.com/r/lotuswebagency/postgres) — [source](https://github.com/LotusWebAgency/postgres) | Percona Server for PostgreSQL 19 compiled from source on Wolfi, with pgvector, pg_cron and pg_tde, a drop-in for the official image |
+| [`lotuswebagency/php`](https://hub.docker.com/r/lotuswebagency/php) — [source](https://github.com/LotusWebAgency/docker-images-php) | PHP 7.0 to 8.5 compiled from source on Wolfi, hardened and signed |
+| [`lotuswebagency/mysql-percona`](https://hub.docker.com/r/lotuswebagency/mysql-percona) — [source](https://github.com/LotusWebAgency/docker-images-mysql-percona) | Percona Server for MySQL 8.4 and 9.7 LTS with XtraBackup, compiled from source with PGO and hardened |
+| [`lotuswebagency/nginx-nodejs`](https://hub.docker.com/r/lotuswebagency/nginx-nodejs) — [source](https://github.com/LotusWebAgency/docker-images-nginx-nodejs) | Rootless Node.js runtime behind Nginx, with sanitized logs and optional Loki delivery |
+| [`lotuswebagency/angie`](https://hub.docker.com/r/lotuswebagency/angie) — [source](https://github.com/LotusWebAgency/docker-images-angie) | Public-facing reverse proxy and TLS terminator: Angie, the nginx fork, with brotli, zstd and cache-purge |
+| [`lotuswebagency/nginx`](https://hub.docker.com/r/lotuswebagency/nginx) — [source](https://github.com/LotusWebAgency/docker-images-nginx) | nginx mainline for static sites and SPAs behind that proxy |
+| [`lotuswebagency/adminer`](https://hub.docker.com/r/lotuswebagency/adminer) — [source](https://github.com/LotusWebAgency/docker-images-adminer) | Adminer 6 with ten database drivers and native dumps and restores, for reaching the databases above |
+| [`lotuswebagency/deploy`](https://hub.docker.com/r/lotuswebagency/deploy) — [source](https://github.com/LotusWebAgency/docker-images-deploy) | Docker CLI, buildx, compose, ssh, rsync and friends for CI and deploy jobs, with an sshd sidecar mode |
+| [`lotuswebagency/postgres`](https://hub.docker.com/r/lotuswebagency/postgres) — [source](https://github.com/LotusWebAgency/docker-images-postgres) | Percona Server for PostgreSQL 19 compiled from source on Wolfi, with pgvector, pg_cron and pg_tde, a drop-in for the official image |
 
 Built by [Lotus Web Agency](https://lotuswebagency.com) and [Vasilii Dementev](https://vasiliidementev.com).
