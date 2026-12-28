@@ -31,11 +31,12 @@ Every build (pull request, merge to `main`, weekly rebuild) runs the shared pipe
 Verify what you pulled:
 
 ```sh
-# The signing identity is the shared build workflow; the second flag ties it to this repo.
+# The signing identity is the shared build workflow; the last two flags tie it to this repo's main.
 cosign verify \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com \
   --certificate-identity-regexp '^https://github\.com/LotusWebAgency/docker-images-workflows/\.github/workflows/build-image\.yml@' \
   --certificate-github-workflow-repository LotusWebAgency/docker-images-deploy \
+  --certificate-github-workflow-ref refs/heads/main \
   lotuswebagency/deploy:latest
 ```
 
@@ -49,8 +50,10 @@ a fixed one.
 - No setuid or setgid files; the tests check for them. The image has no host keys of its own: sshd's
   are generated when a sidecar starts, so two containers never share one.
 - `sshd` is key-only. Password and keyboard-interactive authentication and root login are off,
-  `MaxAuthTries` is 3, and TCP, X11 and agent forwarding are disabled. The tests read the effective
-  configuration with `sshd -T`.
+  `MaxAuthTries` is 3, and all forwarding (TCP, Unix socket, X11, agent, tunnel) is disabled. The
+  tests read the effective configuration with `sshd -T` and try to forward a Unix socket.
+- Authorized keys are installed in a root-owned directory outside the session user's home, and root
+  changes nothing inside that home. Host key symlinks that leave `/etc/ssh/keys` stop the start.
 - The sidecar runs with `--cap-drop ALL` plus `CHOWN`, `DAC_OVERRIDE`, `FOWNER`, `SETUID`, `SETGID`
   and `SYS_CHROOT`, and `no-new-privileges`. The client mode runs with `--read-only --cap-drop ALL`.
   [README](README.md#hardened-run) has the flags.
@@ -61,9 +64,9 @@ a fixed one.
 
 ## Known limits
 
-- **Root and the Docker CLI.** The image runs as root and ships the Docker CLI. A job that mounts
-  `/var/run/docker.sock`, or points `DOCKER_HOST` at a daemon, can do anything that daemon allows.
-  That is the same trade as `docker:cli`; grant it deliberately.
+- **Root and the Docker CLI.** The image runs as root and ships the Docker CLI. A mounted
+  `/var/run/docker.sock` is root on the host, and a `DOCKER_HOST` daemon gives the job whatever that
+  daemon allows. That is the same trade as `docker:cli`; grant it deliberately.
 - **Not covered by automated tests:** builds and compose runs against a real daemon (the tests check
   the CLI, the plugins and `docker compose config`), and the ssh and rsync round trip on
   `linux/arm64`. QEMU cannot run sshd's seccomp sandbox, so the arm64 sidecar is checked only up to

@@ -21,6 +21,18 @@ fi
 # (no getent here: Wolfi's busybox has none, so /etc/group and /etc/passwd are read directly)
 # A GID that another group already holds (nonroot, users, ...) is reused as the primary group.
 # A UID already taken by another user is not: RSYNC_UID must be free.
+# A user that is already there (from the image, or from an earlier start of this container) is not
+# created again, so it must have the requested IDs.
+if grep -q "^${RSYNC_USER}:" /etc/passwd; then
+    user_uid="$(id -u "${RSYNC_USER}")"
+    user_gid="$(id -g "${RSYNC_USER}")"
+    if ! [ "${user_uid}" -eq "${RSYNC_UID}" ] || ! [ "${user_gid}" -eq "${RSYNC_GID}" ]; then
+        echo "ERROR: user '${RSYNC_USER}' already exists with UID ${user_uid} and GID ${user_gid}, not RSYNC_UID=${RSYNC_UID} and RSYNC_GID=${RSYNC_GID}." >&2
+        echo "Set RSYNC_UID and RSYNC_GID to match it, or choose another RSYNC_USER." >&2
+        exit 1
+    fi
+fi
+
 RSYNC_GROUP="${RSYNC_USER}"
 if ! grep -q "^${RSYNC_USER}:" /etc/group; then
     existing_group="$(sed -n "s/^\([^:]*\):[^:]*:${RSYNC_GID}:.*/\1/p" /etc/group | head -n 1)"
@@ -46,17 +58,22 @@ if ! grep -q "^${RSYNC_USER}:\*:" /etc/shadow; then
 fi
 
 # --- Set up SSH authorized keys ---
-SSH_DIR="/home/${RSYNC_USER}/.ssh"
-mkdir -p "${SSH_DIR}"
+# The session user controls everything under its home, so root writes, chowns and chmods nothing
+# there: a symlink would redirect it. The home directory itself (it may be a fresh mount) sits in
+# root-owned /home and is the one exception; the keys live where only root can write.
+if [ -d "/home/${RSYNC_USER}" ]; then
+    chown -h "${RSYNC_UID}:${RSYNC_GID}" "/home/${RSYNC_USER}"
+fi
 
-echo "${SSH_AUTHORIZED_KEYS}" | tr -d '\r' > "${SSH_DIR}/authorized_keys"
-
-chown -R "${RSYNC_UID}:${RSYNC_GID}" "/home/${RSYNC_USER}"
-chmod 700 "${SSH_DIR}"
-chmod 600 "${SSH_DIR}/authorized_keys"
+AUTH_DIR=/etc/ssh/authorized_keys.d
+AUTH_KEYS="${AUTH_DIR}/${RSYNC_USER}"
+mkdir -p "${AUTH_DIR}"
+echo "${SSH_AUTHORIZED_KEYS}" | tr -d '\r' > "${AUTH_KEYS}"
+chmod 755 "${AUTH_DIR}"
+chmod 644 "${AUTH_KEYS}"
 
 # ssh-keygen -l prints one line per parseable key (any key type, with or without options)
-KEY_COUNT=$(ssh-keygen -l -f "${SSH_DIR}/authorized_keys" 2>/dev/null | wc -l | tr -d ' ')
+KEY_COUNT=$(ssh-keygen -l -f "${AUTH_KEYS}" 2>/dev/null | wc -l | tr -d ' ')
 if [ "${KEY_COUNT}" -eq 0 ]; then
     echo "WARNING: SSH_AUTHORIZED_KEYS holds no usable public key; nobody will be able to log in." >&2
 fi
@@ -80,6 +97,20 @@ host_key() {
         echo "Using the ${type} host key already in /etc/ssh."
         chmod 600 "/etc/ssh/${name}" 2>/dev/null || true
         return
+    fi
+    # Whoever can write the key directory could plant a symlink for root to write or chmod
+    # through. Links that stay inside it (a Kubernetes secret mount) are fine.
+    if [ "${KEY_DIR}" != /etc/ssh ]; then
+        for file in "${KEY_DIR}/${name}" "${KEY_DIR}/${name}.pub"; do
+            [ -L "${file}" ] || continue
+            case "$(readlink -f "${file}")" in
+                "$(readlink -f "${KEY_DIR}")"/*) ;;
+                *)
+                    echo "ERROR: ${file} is a symlink that leaves ${KEY_DIR}; remove it." >&2
+                    exit 1
+                    ;;
+            esac
+        done
     fi
     if [ ! -f "${KEY_DIR}/${name}" ]; then
         echo "Generating ${type} host key..."

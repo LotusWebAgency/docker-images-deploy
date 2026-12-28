@@ -70,6 +70,10 @@ check "bash" tool bash -c 'echo "${BASH_VERSION:?}"'
 check "tzdata resolves Asia/Bangkok" tool sh -c 'test "$(TZ=Asia/Bangkok date +%z)" = +0700'
 check "ca-certificates bundle is installed" tool sh -c 'test -s /etc/ssl/certs/ca-certificates.crt'
 check "tini" tool tini --version
+# The GitHub Actions runner mounts its own node into a job container to run JavaScript actions
+# (actions/checkout and the rest); that binary loads both libraries.
+check "libstdc++ and libgcc_s for the runner's node (JavaScript actions)" \
+    tool sh -c 'test -e /usr/lib/libstdc++.so.6 && test -e /usr/lib/libgcc_s.so.1'
 
 check "runs as root with a shell as the default command" bash -c '
     test "$(docker inspect --format "{{json .Config.Cmd}}" "$1")" = "[\"sh\"]" &&
@@ -137,8 +141,8 @@ PUBKEY="$(run -v "$KEYS:/keys:ro" "$IMAGE" cat /keys/id.pub)"
 PRIVKEY="$(run -v "$KEYS:/keys:ro" "$IMAGE" cat /keys/id | awk '{printf "%s\\n", $0}')"
 
 # Capabilities the sidecar needs, nothing else: chown and chmod of the user's home (CHOWN, FOWNER),
-# rewriting it on a restart (DAC_OVERRIDE), the privilege-separated session (SETUID, SETGID,
-# SYS_CHROOT).
+# editing the mode-000 /etc/shadow and writing a key directory another user owns (DAC_OVERRIDE), the
+# privilege-separated session (SETUID, SETGID, SYS_CHROOT).
 SIDECAR_OPTS=(--cap-drop ALL --cap-add CHOWN --cap-add DAC_OVERRIDE --cap-add FOWNER --cap-add SETUID --cap-add SETGID --cap-add SYS_CHROOT --security-opt no-new-privileges)
 
 # wait_listening <container> [n]: waits until sshd has logged its listener n times (default 1)
@@ -193,6 +197,55 @@ find . -exec stat -c '%a %F %n' {} + | sort
 SCRIPT
 SERVER_MANIFEST='cd /data && find . -type f -exec sha256sum {} + | sort -k2; find . -exec stat -c "%a %F %n" {} + | sort'
 
+# The README's recipes with the host key pinned in a variable instead of scanned on every job.
+read -r -d '' PINNED_GITLAB_SCRIPT <<'SCRIPT' || true
+set -e
+mkdir -p ~/.ssh && chmod 700 ~/.ssh
+echo -e "$SSH_PRIVATE_KEY" | tr -d '\r' > ~/.ssh/id_rsa && chmod 600 ~/.ssh/id_rsa
+echo -e "$SSH_KNOWN_HOSTS" | tr -d '\r' > ~/.ssh/known_hosts && chmod 644 ~/.ssh/known_hosts
+mkdir -p dist && echo gitlab > dist/index.html
+rsync -avP --delete ./dist/ "rsync@$HOST:/data/gitlab/"
+SCRIPT
+# A GitHub Actions container job: HOME is /github/home, ssh reads the passwd home (/root), secrets
+# keep their real newlines and `run:` steps use `sh -e`.
+read -r -d '' ACTIONS_SCRIPT <<'SCRIPT' || true
+mkdir -p /root/.ssh && chmod 700 /root/.ssh
+printf '%s\n' "$SSH_PRIVATE_KEY" | tr -d '\r' > /root/.ssh/id_ed25519 && chmod 600 /root/.ssh/id_ed25519
+printf '%s\n' "$SSH_KNOWN_HOSTS" > /root/.ssh/known_hosts
+mkdir -p dist && echo actions > dist/index.html
+rsync -avP --delete ./dist/ "rsync@$HOST:/data/actions/"
+SCRIPT
+# known_hosts_line <sidecar>: what `ssh-keyscan` run once from a trusted machine would store.
+known_hosts_line() { docker exec "$1" cat /etc/ssh/ssh_host_ed25519_key.pub | awk '{print "127.0.0.1 " $1 " " $2}'; }
+t_pinned_gitlab() {
+    client dsrv-$$ -e HOST=127.0.0.1 -e SSH_KNOWN_HOSTS="$(known_hosts_line dsrv-$$)" -w /tmp "$IMAGE" sh -c "$PINNED_GITLAB_SCRIPT" &&
+        [ "$(docker exec dsrv-$$ cat /data/gitlab/index.html)" = gitlab ]
+}
+t_actions() {
+    client dsrv-$$ -e HOST=127.0.0.1 -e HOME=/github/home -e SSH_KNOWN_HOSTS="$(known_hosts_line dsrv-$$)" \
+        -e SSH_PRIVATE_KEY="$(run -v "$KEYS:/keys:ro" "$IMAGE" cat /keys/id)" -w /tmp "$IMAGE" sh -e -c "$ACTIONS_SCRIPT" &&
+        [ "$(docker exec dsrv-$$ cat /data/actions/index.html)" = actions ]
+}
+# check runs these functions inside an `if`, where errexit is off: chain every step with &&.
+# Real Unix-socket forwarding attempts in both directions. An agent in the sidecar stands in for any
+# socket that the session user can reach.
+t_no_unix_forwarding() {
+    docker exec -d -u rsync dsrv-$$ ssh-agent -D -a /tmp/agent.sock &&
+        sleep 1 &&
+        grep -F 'no identities' <<<"$(docker exec -u rsync -e SSH_AUTH_SOCK=/tmp/agent.sock dsrv-$$ ssh-add -l 2>&1)" &&
+        client dsrv-$$ "$IMAGE" sh -c "$LOGIN"'
+        set -e
+        ssh -f -N -E /tmp/ssh.log -o BatchMode=yes -o ExitOnForwardFailure=yes -L /tmp/l.sock:/tmp/agent.sock rsync@127.0.0.1
+        out="$(SSH_AUTH_SOCK=/tmp/l.sock ssh-add -l 2>&1)" || true
+        echo "local forward answered: $out"
+        case "$out" in *"no identities"*) exit 1 ;; esac
+        sleep 1
+        grep -F "open failed" /tmp/ssh.log
+        rc=0
+        out="$(ssh -o BatchMode=yes -o ExitOnForwardFailure=yes -R /tmp/r.sock:/tmp/l.sock rsync@127.0.0.1 true 2>&1)" || rc=$?
+        echo "remote forward exit $rc: $out"
+        test "$rc" != 0 && echo "$out" | grep -F "remote port forwarding failed"'
+}
 t_server_user() { [ "$(docker exec dsrv-$$ id -u rsync):$(docker exec dsrv-$$ id -g rsync)" = "$RSYNC_TEST_UID:$RSYNC_TEST_UID" ]; }
 t_session_uid() { [ "$(client dsrv-$$ "$IMAGE" sh -c "$LOGIN"'; ssh -o BatchMode=yes rsync@127.0.0.1 id -u')" = "$RSYNC_TEST_UID" ]; }
 t_owner() { [ "$(docker exec dsrv-$$ sh -c 'find /data -exec stat -c "%u:%g" {} + | sort -u')" = "$RSYNC_TEST_UID:$RSYNC_TEST_UID" ]; }
@@ -208,9 +261,10 @@ t_delete() {
     client dsrv-$$ "$IMAGE" sh -c "$LOGIN"'; mkdir -p /work/app; rsync -a --delete /work/app/ rsync@127.0.0.1:/data/'
     ! docker exec dsrv-$$ test -e /data/stale.txt
 }
+# t_untrusted_key [sidecar]
 t_untrusted_key() {
     local out
-    if out="$(client dsrv-$$ "$IMAGE" sh -c 'mkdir -p ~/.ssh && cp /keys/other ~/.ssh/id_rsa && ssh-keyscan -t ed25519 127.0.0.1 >> ~/.ssh/known_hosts 2>/dev/null
+    if out="$(client "${1:-dsrv-$$}" "$IMAGE" sh -c 'mkdir -p ~/.ssh && cp /keys/other ~/.ssh/id_rsa && ssh-keyscan -t ed25519 127.0.0.1 >> ~/.ssh/known_hosts 2>/dev/null
         ssh -o BatchMode=yes -o IdentitiesOnly=yes rsync@127.0.0.1 true' 2>&1)"; then
         return 1
     fi
@@ -221,7 +275,8 @@ t_sshd_config() {
     cfg="$(docker exec dsrv-$$ sshd -T)"
     grep -qix 'passwordauthentication no' <<<"$cfg" && grep -qix 'kbdinteractiveauthentication no' <<<"$cfg" &&
         grep -qix 'permitrootlogin no' <<<"$cfg" && grep -qix 'allowtcpforwarding no' <<<"$cfg" &&
-        grep -qix 'x11forwarding no' <<<"$cfg" && grep -qix 'allowusers rsync' <<<"$cfg" && grep -qix 'maxauthtries 3' <<<"$cfg"
+        grep -qix 'x11forwarding no' <<<"$cfg" && grep -qix 'disableforwarding yes' <<<"$cfg" &&
+        grep -qix 'allowusers rsync' <<<"$cfg" && grep -qix 'maxauthtries 3' <<<"$cfg"
 }
 t_sftp() {
     client dsrv-$$ "$IMAGE" sh -c "$LOGIN"'; echo sftp-ok > /tmp/up.txt
@@ -263,6 +318,9 @@ check "rsync --delete removes files that left the source" t_delete
 check "an untrusted key is rejected" t_untrusted_key
 check "sftp works over internal-sftp" t_sftp
 check "client mode with --read-only --cap-drop ALL syncs to the sidecar" t_readonly_client
+check "GitLab CI recipe with a pinned known_hosts variable" t_pinned_gitlab
+check "GitHub Actions recipe under HOME=/github/home" t_actions
+check "Unix-socket forwarding is refused, local and remote" t_no_unix_forwarding
 
 if [ "$TESTS" = smoke ]; then
     finish
@@ -386,6 +444,136 @@ if docker create --label "$LABEL" --network none --name dmix-$$ "${SIDECAR_OPTS[
     check "a host key placed in /etc/ssh next to a /etc/ssh/keys volume is used and the sidecar keeps running" t_placed_with_volume
 else
     not_ok "a host key placed in /etc/ssh next to a /etc/ssh/keys volume is used and the sidecar keeps running"
+fi
+
+# --- root writes and the session user -------------------------------------------------------
+
+as_user() { docker exec -u "$RSYNC_TEST_UID:$RSYNC_TEST_UID" "$@"; }
+# start_canaries <sidecar>: a sidecar with a root-owned file and directory that must stay as they are.
+start_canaries() {
+    sidecar "$1" -v "$HOSTKEYS:/etc/ssh/keys" &&
+        docker exec "$1" sh -c 'echo untouched > /etc/canary && chmod 640 /etc/canary && mkdir -m 755 /etc/canary.d'
+}
+# restart_keeps_canaries <sidecar>: after a restart the canaries are unchanged and the key still logs in.
+restart_keeps_canaries() {
+    local got
+    docker restart "$1" >/dev/null &&
+        wait_listening "$1" 2 &&
+        got="$(docker exec "$1" sh -c 'cat /etc/canary; stat -c "%u %a" /etc/canary /etc/canary.d; ls -A /etc/canary.d')" &&
+        printf '%s\n' "$got" &&
+        [ "$got" = "untouched
+0 640
+0 755" ] &&
+        [ "$(client "$1" "$IMAGE" sh -c "$LOGIN"'; ssh -o BatchMode=yes rsync@127.0.0.1 id -u')" = "$RSYNC_TEST_UID" ]
+}
+t_link_file() {
+    as_user dlnf-$$ sh -c 'mkdir -p /home/rsync/.ssh && ln -sfn /etc/canary /home/rsync/.ssh/authorized_keys' &&
+        restart_keeps_canaries dlnf-$$
+}
+t_link_dir() {
+    as_user dlnd-$$ sh -c 'rm -rf /home/rsync/.ssh && ln -s /etc/canary.d /home/rsync/.ssh' &&
+        restart_keeps_canaries dlnd-$$
+}
+t_home_keys_ignored() {
+    run -v "$KEYS:/keys:ro" "$IMAGE" cat /keys/other.pub |
+        as_user -i down-$$ sh -c 'mkdir -p /home/rsync/.ssh && cat >> /home/rsync/.ssh/authorized_keys' &&
+        t_untrusted_key down-$$
+}
+# Root owns the home directory only, not what is inside it.
+t_home_contents_not_chowned() {
+    docker exec down-$$ sh -c 'touch /home/rsync/rootfile' &&
+        docker restart down-$$ >/dev/null &&
+        wait_listening down-$$ 2 &&
+        [ "$(docker exec down-$$ stat -c %u /home/rsync/rootfile /home/rsync | tr '\n' ' ')" = "0 $RSYNC_TEST_UID " ]
+}
+if start_canaries dlnf-$$; then
+    check "a symlinked ~/.ssh/authorized_keys is not written through on restart" t_link_file
+else
+    not_ok "a symlinked ~/.ssh/authorized_keys is not written through on restart"
+fi
+if start_canaries dlnd-$$; then
+    check "a symlinked ~/.ssh directory is not written or chmodded through on restart" t_link_dir
+else
+    not_ok "a symlinked ~/.ssh directory is not written or chmodded through on restart"
+fi
+if sidecar down-$$ -v "$HOSTKEYS:/etc/ssh/keys"; then
+    check "the session user cannot add keys through ~/.ssh/authorized_keys" t_home_keys_ignored
+    check "a restart does not chown the contents of the home directory" t_home_contents_not_chowned
+else
+    not_ok "the session user cannot add keys through ~/.ssh/authorized_keys"
+fi
+
+# A read-only ~/.ssh of one's own is left alone; SSH_AUTHORIZED_KEYS still decides who logs in.
+SSHDIR="$(new_volume sshdir)"
+run -v "$KEYS:/keys:ro" -v "$SSHDIR:/ssh" "$IMAGE" cp /keys/other.pub /ssh/authorized_keys
+t_mounted_ssh_dir() {
+    [ "$(client dmnt-$$ "$IMAGE" sh -c "$LOGIN"'; ssh -o BatchMode=yes rsync@127.0.0.1 id -u')" = "$RSYNC_TEST_UID" ] &&
+        t_untrusted_key dmnt-$$ &&
+        [ "$(docker exec dmnt-$$ stat -c %u /home/rsync/.ssh/authorized_keys)" = 0 ]
+}
+if sidecar dmnt-$$ -v "$HOSTKEYS:/etc/ssh/keys" -v "$SSHDIR:/home/rsync/.ssh:ro"; then
+    check "a read-only ~/.ssh mount does not stop the sidecar and is not used for login" t_mounted_ssh_dir
+else
+    not_ok "a read-only ~/.ssh mount does not stop the sidecar and is not used for login"
+fi
+
+# start_fails <name> <message> [docker-run-options...]: the sidecar exits non-zero and says why.
+start_fails() {
+    local name="$1" message="$2"
+    shift 2
+    docker run -d --label "$LABEL" --network none --name "$name" "${SIDECAR_OPTS[@]}" \
+        -e SSH_AUTHORIZED_KEYS="$PUBKEY" "$@" "$IMAGE" sshd >/dev/null
+    for _ in $(seq 1 60); do
+        [ "$(docker inspect --format '{{.State.Running}}' "$name")" = true ] || break
+        sleep 1
+    done
+    docker logs "$name" 2>&1 | tail -n 20
+    case "$(docker inspect --format '{{.State.Running}} {{.State.ExitCode}}' "$name")" in "false 0" | true*) return 1 ;; esac
+    grep -qF "$message" <<<"$(docker logs "$name" 2>&1)"
+}
+check "an existing RSYNC_USER with another UID fails with a clear message" \
+    start_fails duid-$$ "user 'nonroot' already exists with UID 65532 and GID 65532" -e RSYNC_USER=nonroot
+check "an existing RSYNC_USER with another GID fails with a clear message" \
+    start_fails dgidm-$$ "user 'nonroot' already exists with UID 65532 and GID 65532" \
+    -e RSYNC_USER=nonroot -e RSYNC_UID=65532 -e RSYNC_GID=1000
+t_existing_user() { [ "$(client dnon-$$ "$IMAGE" sh -c "$LOGIN"'; ssh -o BatchMode=yes nonroot@127.0.0.1 id -u')" = 65532 ]; }
+if sidecar dnon-$$ -e RSYNC_USER=nonroot -e RSYNC_UID=65532 -e RSYNC_GID=65532 -v "$HOSTKEYS:/etc/ssh/keys"; then
+    check "an existing RSYNC_USER with matching UID and GID is used" t_existing_user
+else
+    not_ok "an existing RSYNC_USER with matching UID and GID is used"
+fi
+
+# A key directory that the session user can write: a planted symlink must not turn root's
+# ssh-keygen or chmod into a write elsewhere.
+HKPUB="$(new_volume hkpub)"
+HKPRIV="$(new_volume hkpriv)"
+run -v "$HKPUB:/keys" "$IMAGE" ln -s /etc/passwd /keys/ssh_host_ed25519_key.pub
+run -v "$HKPRIV:/keys" "$IMAGE" ln -s /etc/planted /keys/ssh_host_ed25519_key
+t_hostkey_pub_link() {
+    start_fails dhkpub-$$ "is a symlink that leaves /etc/ssh/keys" -v "$HKPUB:/etc/ssh/keys" &&
+        docker cp dhkpub-$$:/etc/passwd - | tar -xO | grep '^root:' >/dev/null
+}
+t_hostkey_priv_link() {
+    start_fails dhkpriv-$$ "is a symlink that leaves /etc/ssh/keys" -v "$HKPRIV:/etc/ssh/keys" &&
+        ! docker cp dhkpriv-$$:/etc/planted - >/dev/null 2>&1
+}
+check "a host .pub key symlink that leaves /etc/ssh/keys stops the start" t_hostkey_pub_link
+check "a host key symlink that leaves /etc/ssh/keys stops the start" t_hostkey_priv_link
+
+# Links that stay inside the directory are how a Kubernetes secret mount looks.
+HKK8S="$(new_volume hkk8s)"
+run -v "$HOSTKEYS:/src:ro" -v "$HKK8S:/keys" "$IMAGE" sh -c '
+    mkdir /keys/..data && cp -p /src/ssh_host_* /keys/..data/ &&
+    for f in /src/ssh_host_*; do ln -s "..data/${f##*/}" "/keys/${f##*/}"; done'
+t_k8s_links() {
+    local want
+    want="$(run -v "$HOSTKEYS:/keys:ro" "$IMAGE" ssh-keygen -lf /keys/ssh_host_ed25519_key.pub | awk '{print $2}')"
+    [ "$(docker exec dk8s-$$ ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub | awk '{print $2}')" = "$want" ]
+}
+if sidecar dk8s-$$ -v "$HKK8S:/etc/ssh/keys"; then
+    check "host key symlinks inside /etc/ssh/keys are used" t_k8s_links
+else
+    not_ok "host key symlinks inside /etc/ssh/keys are used"
 fi
 
 finish

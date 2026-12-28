@@ -26,14 +26,17 @@ MaxSessions 10
 
 # Key-only authentication
 PubkeyAuthentication yes
-AuthorizedKeysFile .ssh/authorized_keys
+# Written by entrypoint.sh from SSH_AUTHORIZED_KEYS; root-owned, outside the user's home
+AuthorizedKeysFile /etc/ssh/authorized_keys.d/%u
 
 # Disable all password-based auth
 PasswordAuthentication no
 PermitEmptyPasswords no
 KbdInteractiveAuthentication no
 
-# Disable forwarding (not needed for rsync sidecar)
+# Disable forwarding (not needed for rsync sidecar). DisableForwarding covers every kind, including
+# Unix sockets, without depending on how the per-type settings below overlap.
+DisableForwarding yes
 AllowTcpForwarding no
 GatewayPorts no
 X11Forwarding no

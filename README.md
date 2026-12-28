@@ -17,9 +17,12 @@ deploy:
   script:
     - mkdir -p ~/.ssh && chmod 700 ~/.ssh
     - echo -e "$SSH_PRIVATE_KEY" | tr -d '\r' > ~/.ssh/id_rsa && chmod 600 ~/.ssh/id_rsa
-    - ssh-keyscan -t rsa $HOST >> ~/.ssh/known_hosts && chmod 644 ~/.ssh/known_hosts
+    - echo -e "$SSH_KNOWN_HOSTS" | tr -d '\r' > ~/.ssh/known_hosts && chmod 644 ~/.ssh/known_hosts
     - rsync -avP --delete ./dist/ user@$HOST:/var/www/site/
 ```
+
+That is GitLab CI. A GitHub Actions container job needs other paths: see [GitHub Actions](#github-actions).
+For `SSH_KNOWN_HOSTS`, see [the server's host key](#the-servers-host-key).
 
 ## Tags
 
@@ -41,13 +44,14 @@ Every tool is a Wolfi package. Nothing is compiled in this repository.
 
 | Tool | Notes |
 |---|---|
-| `docker` | The CLI only, no daemon. Point it at a daemon with `DOCKER_HOST` or a mounted socket. |
+| `docker` | The CLI only, no daemon. Point it at a daemon with `DOCKER_HOST` or a mounted socket. A mounted `/var/run/docker.sock` is root on the host. |
 | `docker buildx`, `docker compose` | CLI plugins in `/usr/libexec/docker/cli-plugins`. |
 | `ssh`, `scp`, `sftp`, `ssh-keyscan`, `ssh-keygen`, `sshd` | OpenSSH client and server. |
 | `rsync` | Over ssh, and local copies. |
 | `curl`, `jq`, `yq`, `crane`, `git`, `bash` | `yq` is the Go one (mikefarah). `crane` copies and inspects registry images without a daemon. |
 | `tzdata`, `ca-certificates` | `TZ=Asia/Bangkok` works; HTTPS verifies. |
 | `tini` | PID 1 of `deploy sshd`. |
+| `libstdc++` | For the Node.js that the GitHub Actions runner mounts into job containers, so JavaScript actions such as `actions/checkout` run. |
 | busybox | `sh`, `su`, `setpriv`, `ping`, `adduser`, `tar`, `find` and the other everyday applets. |
 
 The base is the family's digest-pinned Wolfi image, so the shell is busybox `ash`. Add what you
@@ -61,9 +65,39 @@ stdin, a long-running `-t` container used with `docker exec`. `tests.sh` runs ea
 
 ### rsync deploy over ssh
 
-The example at the top is the pattern `tests.sh` runs against a sidecar of this image: the key comes
-from a CI variable whose newlines are written as `\n`, `ssh-keyscan` records the host key, and
-`rsync --delete` mirrors the tree.
+`tests.sh` runs the example at the top against a sidecar of this image: the key and the known hosts come
+from CI variables, newlines written as they are or as `\n`, and `rsync --delete` mirrors the tree.
+
+### The server's host key
+
+Store the server's host key in the CI variable `SSH_KNOWN_HOSTS`. Get the line once, from a trusted
+machine, with `ssh-keyscan -t ed25519 your.host` (add `-p` for another port, and use the name the job
+connects to), and compare its fingerprint (`ssh-keygen -lf -`) with the one the server itself reports.
+Running `ssh-keyscan` in every job also works, but trusts whatever answers at that moment.
+
+### GitHub Actions
+
+In a container job `HOME` is `/github/home`, but ssh reads the home directory of the user, `/root/.ssh`.
+Write the files there by absolute path:
+
+```yaml
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    container: lotuswebagency/deploy:29
+    steps:
+      - uses: actions/checkout@v7
+      - name: rsync
+        env:
+          SSH_PRIVATE_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
+          SSH_KNOWN_HOSTS: ${{ vars.SSH_KNOWN_HOSTS }}
+          HOST: ${{ vars.HOST }}
+        run: |
+          mkdir -p /root/.ssh && chmod 700 /root/.ssh
+          printf '%s\n' "$SSH_PRIVATE_KEY" | tr -d '\r' > /root/.ssh/id_ed25519 && chmod 600 /root/.ssh/id_ed25519
+          printf '%s\n' "$SSH_KNOWN_HOSTS" > /root/.ssh/known_hosts
+          rsync -avP --delete ./dist/ "user@$HOST:/var/www/site/"
+```
 
 ### Docker builds
 
@@ -112,11 +146,15 @@ rsync -avz -e "ssh -p 2222" ./local-files/ rsync@localhost:/data/
 | `RSYNC_GID` | `1000` | GID of the created user |
 | `SSH_PORT` | `22` | Port sshd listens on inside the container |
 
-The volume's directory must already be writable by `RSYNC_UID`. The sidecar does not chown it, but it
-does recursively chown `/home/<RSYNC_USER>` on every start, so do not mount data there.
+The volume's directory must already be writable by `RSYNC_UID`. The sidecar does not chown it. On every
+start it chowns the directory `/home/<RSYNC_USER>` itself, not what is inside it.
+
+Logins are checked against `SSH_AUTHORIZED_KEYS` only, installed in the root-owned
+`/etc/ssh/authorized_keys.d`. `~/.ssh/authorized_keys` is not read.
 
 `RSYNC_GID` may name a group that already exists in the image: the user then gets that group as its
-primary group. `RSYNC_UID` must be unused; a taken UID stops the start.
+primary group. `RSYNC_UID` must be unused; a taken UID stops the start. An `RSYNC_USER` that already
+exists in the image needs `RSYNC_UID` and `RSYNC_GID` equal to its own, or the start stops.
 
 The session user has `/bin/sh` and the image's tools (`docker`, `curl`, `git`, `rsync`), inherited from
 `ssh-rsync`. `AllowUsers`, key-only auth and disabled forwarding limit who gets in, not what a key can do
@@ -163,6 +201,9 @@ recreated container generates new ones and clients see a host key mismatch.
   generated. Combined with a volume at `/etc/ssh/keys`, a type that has a key file in `/etc/ssh` is
   neither generated nor linked into the volume; the other types are.
 
+Keep `/etc/ssh/keys` writable by root only: whoever can write it controls the host keys. A key file
+there that is a symlink out of the directory stops the start.
+
 ### Hardened run
 
 The sidecar writes `/etc/passwd`, `/etc/ssh` and the user's home at start, so its root file system stays
@@ -176,8 +217,9 @@ docker run -d --cap-drop ALL \
   -e SSH_AUTHORIZED_KEYS="..." -v app-data:/data lotuswebagency/deploy sshd
 ```
 
-`CHOWN` and `FOWNER` set up the user's home, `DAC_OVERRIDE` lets a restart rewrite it, and `SETUID`,
-`SETGID` and `SYS_CHROOT` are sshd's privilege separation. `tests.sh` runs its sidecars this way.
+`CHOWN` and `FOWNER` set up the user's home, `DAC_OVERRIDE` lets root edit `/etc/shadow` (mode 000) and
+write into a key directory that another user owns, and `SETUID`, `SETGID` and `SYS_CHROOT` are sshd's
+privilege separation. `tests.sh` runs its sidecars this way.
 Docker's default `net.ipv4.ip_unprivileged_port_start=0` is what lets sshd bind port 22 without
 `NET_BIND_SERVICE`; set it, or use `SSH_PORT` above 1023, on a daemon that changes it.
 
@@ -187,14 +229,17 @@ plus tmpfs for `/tmp` and `/root`; `tests.sh` runs an rsync over ssh that way.
 ## Security
 
 - Key-only ssh: password and keyboard-interactive authentication are off, root login is off,
-  `MaxAuthTries` is 3, `AllowUsers` lists only the session user, and TCP, X11 and agent forwarding are disabled. sftp is `internal-sftp`.
-  `tests.sh` reads the effective configuration with `sshd -T`.
+  `MaxAuthTries` is 3, `AllowUsers` lists only the session user, and all forwarding (TCP, Unix socket,
+  X11, agent, tunnel) is disabled. sftp is `internal-sftp`. `tests.sh` reads the effective configuration
+  with `sshd -T` and tries to forward a Unix socket.
+- Root writes the authorized keys outside the session user's home, so nothing the user puts there can
+  redirect a write.
 - No host keys are baked into the image, so containers never share one.
 - No setuid or setgid files. The login, network and namespace busybox applets (`nc`, `telnet`,
   `chroot`, `mount`, `unshare`, `nsenter`, `passwd`, `login` and similar) are removed. `ping` stays
   for CI jobs that call it, and `su` and `setpriv` stay for dropping to another UID.
-- The root user and the Docker CLI make this a powerful image: a job that mounts
-  `/var/run/docker.sock` controls the host's daemon. Mount it only where you would give the job root.
+- The root user and the Docker CLI make this a powerful image: a mounted `/var/run/docker.sock` is root
+  on the host. Mount it only where you would give the job root there.
 
 Provenance, signatures and what the pipeline checks: [SECURITY.md](SECURITY.md).
 
@@ -240,7 +285,8 @@ The sidecar entrypoint is the old one with two portability changes: it reads `/e
 `/etc/group` with `grep` because Wolfi's busybox has no `getent`, and it disables the new account's
 password with `sed` on `/etc/shadow` because `usermod` is not installed. It also adds the
 `/etc/ssh/keys` handling, an `AllowUsers` line for the session user, a warning when
-`SSH_AUTHORIZED_KEYS` holds no usable key, and reuse of an existing group for `RSYNC_GID`.
+`SSH_AUTHORIZED_KEYS` holds no usable key, and reuse of an existing group for `RSYNC_GID`. It installs
+the keys outside the user's home and refuses an existing `RSYNC_USER` with other IDs.
 
 ## Tests
 
@@ -249,16 +295,17 @@ containers that share their network namespace, so no Docker network is created.
 
 | Group | Checks |
 |---|---|
-| Tools | Each tool's version and a working call; `docker buildx version`, `docker compose version`, `docker compose config`; tzdata and CA bundle; the version-command output. |
+| Tools | Each tool's version and a working call; `docker buildx version`, `docker compose version`, `docker compose config`; tzdata and CA bundle; `libstdc++`; the version-command output. |
 | Image | Root, default `sh`, exposed port and env defaults, the kit-ref label, no setuid files, no baked host keys, hardened applets. |
 | Client mode | Tools, jq, yq, git and a local rsync under `--read-only --cap-drop ALL`. |
 | CI usage | `sh -c`, `--entrypoint sh`, a script on stdin, a `-t` container with `docker exec`, `ping`. |
-| Sidecar | Starts with `--cap-drop ALL` plus the capability list; the README's GitLab pattern syncs a tree; contents, modes, symlink and empty directory match; every file is owned by `RSYNC_UID:RSYNC_GID`; `--delete`; an untrusted key is rejected; `sshd -T`; sftp; the same sync from a read-only, cap-dropped client; custom user, UID, GID and port; restart; missing keys. |
-| Host keys | Generation, a restart, recreating the container with the volume, a new container without it, a key file placed in `/etc/ssh`. |
+| Sidecar | Starts with `--cap-drop ALL` plus the capability list; an `ssh-keyscan` job syncs a tree; the GitLab CI and GitHub Actions recipes above, the latter with `HOME=/github/home`; Unix-socket forwarding is refused; contents, modes, symlink and empty directory match; every file is owned by `RSYNC_UID:RSYNC_GID`; `--delete`; an untrusted key is rejected; `sshd -T`; sftp; the same sync from a read-only, cap-dropped client; custom user, UID, GID and port; restart; missing keys. |
+| Host keys | Generation, a restart, recreating the container with the volume, a new container without it, a key file placed in `/etc/ssh`, symlinks inside and out of the volume. |
+| Root writes | Symlinks planted in the user's home are not followed; `~/.ssh` is not read or chowned; an existing user with other IDs stops the start. |
 | ELF audit | Runs in CI (`elf-audit: true`), not in `tests.sh`: no setuid or setgid files; the ELF files all belong to Wolfi packages, which the audit reports. |
 
 `TESTS=smoke` is the subset CI runs for `linux/arm64` under QEMU: the tools, image, client-mode, CI
-usage and sidecar groups, without the entrypoint-behavior, host-key and ELF groups. QEMU's user-mode
+usage and sidecar groups, without the entrypoint-behavior, host-key, root-write and ELF groups. QEMU's user-mode
 emulation cannot install sshd's seccomp sandbox, so when the image's architecture differs from the
 Docker host's, the sidecar is only checked up to listening and `sshd -T`; no ssh connection is tried.
 The ssh and rsync round trip runs on amd64 only.

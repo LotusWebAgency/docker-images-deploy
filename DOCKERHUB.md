@@ -13,6 +13,8 @@ It replaces `dementev/ssh-rsync`.
   `jq`, `yq`, `crane`, `git`, `bash`, tzdata and CA certificates, all Wolfi packages.
 - **Drop-in for GitLab CI.** The `ssh-keyscan` and `rsync -avP --delete` pattern works as it did on
   `dementev/ssh-rsync`; `sh -c`, entrypoint overrides, stdin scripts and `docker exec` are tested.
+- **Works in GitHub Actions jobs.** `libstdc++` is included, so JavaScript actions such as
+  `actions/checkout` run inside the container.
 - **A sidecar when you need one.** `deploy sshd` keeps `ssh-rsync`'s environment contract
   (`SSH_AUTHORIZED_KEYS`, `RSYNC_USER`, `RSYNC_UID`, `RSYNC_GID`, `SSH_PORT`) and its host-key volume.
 - **Hardened.** No setuid bits, key-only sshd, no host keys baked in. The client mode is tested with
@@ -34,9 +36,14 @@ deploy:
   script:
     - mkdir -p ~/.ssh && chmod 700 ~/.ssh
     - echo -e "$SSH_PRIVATE_KEY" | tr -d '\r' > ~/.ssh/id_rsa && chmod 600 ~/.ssh/id_rsa
-    - ssh-keyscan -t rsa $HOST >> ~/.ssh/known_hosts && chmod 644 ~/.ssh/known_hosts
+    - echo -e "$SSH_KNOWN_HOSTS" | tr -d '\r' > ~/.ssh/known_hosts && chmod 644 ~/.ssh/known_hosts
     - rsync -avP --delete ./dist/ user@$HOST:/var/www/site/
 ```
+
+`SSH_KNOWN_HOSTS` holds the server's host key line, taken once with `ssh-keyscan` from a trusted
+machine and checked against the server. In GitHub Actions container jobs `HOME` is `/github/home` while
+ssh reads `/root/.ssh`: use
+[the Actions example](https://github.com/LotusWebAgency/docker-images-deploy#github-actions).
 
 The sidecar, next to an application volume:
 
@@ -77,7 +84,9 @@ packages.
 | `SSH_PORT` | `22` | Port sshd listens on inside the container |
 
 Mount a volume at `/etc/ssh/keys` to keep the host keys across container restarts and recreation.
-The data directory must already be writable by `RSYNC_UID`.
+The data directory must already be writable by `RSYNC_UID`. Logins are checked against
+`SSH_AUTHORIZED_KEYS` only; `~/.ssh/authorized_keys` is not read. An `RSYNC_USER` that already exists in
+the image needs matching `RSYNC_UID` and `RSYNC_GID`.
 
 ## Coming from dementev/ssh-rsync
 
@@ -94,7 +103,8 @@ has the full table.
 cosign verify lotuswebagency/deploy:latest \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com \
   --certificate-identity-regexp '^https://github\.com/LotusWebAgency/docker-images-workflows/\.github/workflows/build-image\.yml@' \
-  --certificate-github-workflow-repository LotusWebAgency/docker-images-deploy
+  --certificate-github-workflow-repository LotusWebAgency/docker-images-deploy \
+  --certificate-github-workflow-ref refs/heads/main
 ```
 
 Issues and pull requests: [GitHub](https://github.com/LotusWebAgency/docker-images-deploy). Security reports:
