@@ -36,9 +36,14 @@ deploy:
   script:
     - mkdir -p ~/.ssh && chmod 700 ~/.ssh
     - echo -e "$SSH_PRIVATE_KEY" | tr -d '\r' > ~/.ssh/id_rsa && chmod 600 ~/.ssh/id_rsa
-    - ssh-keyscan -t rsa $HOST >> ~/.ssh/known_hosts && chmod 644 ~/.ssh/known_hosts
+    - echo -e "$SSH_KNOWN_HOSTS" | tr -d '\r' > ~/.ssh/known_hosts && chmod 644 ~/.ssh/known_hosts
     - rsync -avP --delete ./dist/ user@$HOST:/var/www/site/
 ```
+
+`SSH_KNOWN_HOSTS` holds the server's host key line, taken once with `ssh-keyscan` from a trusted
+machine and checked against the server. In GitHub Actions container jobs `HOME` is `/github/home` while
+ssh reads `/root/.ssh`: use
+[the Actions example](https://github.com/LotusWebAgency/docker-images-deploy#github-actions).
 
 The sidecar, next to an application volume:
 

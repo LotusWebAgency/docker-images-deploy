@@ -197,6 +197,35 @@ find . -exec stat -c '%a %F %n' {} + | sort
 SCRIPT
 SERVER_MANIFEST='cd /data && find . -type f -exec sha256sum {} + | sort -k2; find . -exec stat -c "%a %F %n" {} + | sort'
 
+# The README's recipes with the host key pinned in a variable instead of scanned on every job.
+read -r -d '' PINNED_GITLAB_SCRIPT <<'SCRIPT' || true
+set -e
+mkdir -p ~/.ssh && chmod 700 ~/.ssh
+echo -e "$SSH_PRIVATE_KEY" | tr -d '\r' > ~/.ssh/id_rsa && chmod 600 ~/.ssh/id_rsa
+echo -e "$SSH_KNOWN_HOSTS" | tr -d '\r' > ~/.ssh/known_hosts && chmod 644 ~/.ssh/known_hosts
+mkdir -p dist && echo gitlab > dist/index.html
+rsync -avP --delete ./dist/ "rsync@$HOST:/data/gitlab/"
+SCRIPT
+# A GitHub Actions container job: HOME is /github/home, ssh reads the passwd home (/root), secrets
+# keep their real newlines and `run:` steps use `sh -e`.
+read -r -d '' ACTIONS_SCRIPT <<'SCRIPT' || true
+mkdir -p /root/.ssh && chmod 700 /root/.ssh
+printf '%s\n' "$SSH_PRIVATE_KEY" | tr -d '\r' > /root/.ssh/id_ed25519 && chmod 600 /root/.ssh/id_ed25519
+printf '%s\n' "$SSH_KNOWN_HOSTS" > /root/.ssh/known_hosts
+mkdir -p dist && echo actions > dist/index.html
+rsync -avP --delete ./dist/ "rsync@$HOST:/data/actions/"
+SCRIPT
+# known_hosts_line <sidecar>: what `ssh-keyscan` run once from a trusted machine would store.
+known_hosts_line() { docker exec "$1" cat /etc/ssh/ssh_host_ed25519_key.pub | awk '{print "127.0.0.1 " $1 " " $2}'; }
+t_pinned_gitlab() {
+    client dsrv-$$ -e HOST=127.0.0.1 -e SSH_KNOWN_HOSTS="$(known_hosts_line dsrv-$$)" -w /tmp "$IMAGE" sh -c "$PINNED_GITLAB_SCRIPT" &&
+        [ "$(docker exec dsrv-$$ cat /data/gitlab/index.html)" = gitlab ]
+}
+t_actions() {
+    client dsrv-$$ -e HOST=127.0.0.1 -e HOME=/github/home -e SSH_KNOWN_HOSTS="$(known_hosts_line dsrv-$$)" \
+        -e SSH_PRIVATE_KEY="$(run -v "$KEYS:/keys:ro" "$IMAGE" cat /keys/id)" -w /tmp "$IMAGE" sh -e -c "$ACTIONS_SCRIPT" &&
+        [ "$(docker exec dsrv-$$ cat /data/actions/index.html)" = actions ]
+}
 # check runs these functions inside an `if`, where errexit is off: chain every step with &&.
 # Real Unix-socket forwarding attempts in both directions. An agent in the sidecar stands in for any
 # socket that the session user can reach.
@@ -289,6 +318,8 @@ check "rsync --delete removes files that left the source" t_delete
 check "an untrusted key is rejected" t_untrusted_key
 check "sftp works over internal-sftp" t_sftp
 check "client mode with --read-only --cap-drop ALL syncs to the sidecar" t_readonly_client
+check "GitLab CI recipe with a pinned known_hosts variable" t_pinned_gitlab
+check "GitHub Actions recipe under HOME=/github/home" t_actions
 check "Unix-socket forwarding is refused, local and remote" t_no_unix_forwarding
 
 if [ "$TESTS" = smoke ]; then

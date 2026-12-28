@@ -17,9 +17,12 @@ deploy:
   script:
     - mkdir -p ~/.ssh && chmod 700 ~/.ssh
     - echo -e "$SSH_PRIVATE_KEY" | tr -d '\r' > ~/.ssh/id_rsa && chmod 600 ~/.ssh/id_rsa
-    - ssh-keyscan -t rsa $HOST >> ~/.ssh/known_hosts && chmod 644 ~/.ssh/known_hosts
+    - echo -e "$SSH_KNOWN_HOSTS" | tr -d '\r' > ~/.ssh/known_hosts && chmod 644 ~/.ssh/known_hosts
     - rsync -avP --delete ./dist/ user@$HOST:/var/www/site/
 ```
+
+That is GitLab CI. A GitHub Actions container job needs other paths: see [GitHub Actions](#github-actions).
+For `SSH_KNOWN_HOSTS`, see [the server's host key](#the-servers-host-key).
 
 ## Tags
 
@@ -62,9 +65,39 @@ stdin, a long-running `-t` container used with `docker exec`. `tests.sh` runs ea
 
 ### rsync deploy over ssh
 
-The example at the top is the pattern `tests.sh` runs against a sidecar of this image: the key comes
-from a CI variable whose newlines are written as `\n`, `ssh-keyscan` records the host key, and
-`rsync --delete` mirrors the tree.
+`tests.sh` runs the example at the top against a sidecar of this image: the key and the known hosts come
+from CI variables, newlines written as they are or as `\n`, and `rsync --delete` mirrors the tree.
+
+### The server's host key
+
+Store the server's host key in the CI variable `SSH_KNOWN_HOSTS`. Get the line once, from a trusted
+machine, with `ssh-keyscan -t ed25519 your.host` (add `-p` for another port, and use the name the job
+connects to), and compare its fingerprint (`ssh-keygen -lf -`) with the one the server itself reports.
+Running `ssh-keyscan` in every job also works, but trusts whatever answers at that moment.
+
+### GitHub Actions
+
+In a container job `HOME` is `/github/home`, but ssh reads the home directory of the user, `/root/.ssh`.
+Write the files there by absolute path:
+
+```yaml
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    container: lotuswebagency/deploy:29
+    steps:
+      - uses: actions/checkout@v7
+      - name: rsync
+        env:
+          SSH_PRIVATE_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
+          SSH_KNOWN_HOSTS: ${{ vars.SSH_KNOWN_HOSTS }}
+          HOST: ${{ vars.HOST }}
+        run: |
+          mkdir -p /root/.ssh && chmod 700 /root/.ssh
+          printf '%s\n' "$SSH_PRIVATE_KEY" | tr -d '\r' > /root/.ssh/id_ed25519 && chmod 600 /root/.ssh/id_ed25519
+          printf '%s\n' "$SSH_KNOWN_HOSTS" > /root/.ssh/known_hosts
+          rsync -avP --delete ./dist/ "user@$HOST:/var/www/site/"
+```
 
 ### Docker builds
 
