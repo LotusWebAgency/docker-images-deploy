@@ -44,7 +44,7 @@ Every tool is a Wolfi package. Nothing is compiled in this repository.
 
 | Tool | Notes |
 |---|---|
-| `docker` | The CLI only, no daemon. Point it at a daemon with `DOCKER_HOST` or a mounted socket. |
+| `docker` | The CLI only, no daemon. Point it at a daemon with `DOCKER_HOST` or a mounted socket. A mounted `/var/run/docker.sock` is root on the host. |
 | `docker buildx`, `docker compose` | CLI plugins in `/usr/libexec/docker/cli-plugins`. |
 | `ssh`, `scp`, `sftp`, `ssh-keyscan`, `ssh-keygen`, `sshd` | OpenSSH client and server. |
 | `rsync` | Over ssh, and local copies. |
@@ -238,8 +238,8 @@ plus tmpfs for `/tmp` and `/root`; `tests.sh` runs an rsync over ssh that way.
 - No setuid or setgid files. The login, network and namespace busybox applets (`nc`, `telnet`,
   `chroot`, `mount`, `unshare`, `nsenter`, `passwd`, `login` and similar) are removed. `ping` stays
   for CI jobs that call it, and `su` and `setpriv` stay for dropping to another UID.
-- The root user and the Docker CLI make this a powerful image: a job that mounts
-  `/var/run/docker.sock` controls the host's daemon. Mount it only where you would give the job root.
+- The root user and the Docker CLI make this a powerful image: a mounted `/var/run/docker.sock` is root
+  on the host. Mount it only where you would give the job root there.
 
 Provenance, signatures and what the pipeline checks: [SECURITY.md](SECURITY.md).
 

@@ -31,11 +31,12 @@ Every build (pull request, merge to `main`, weekly rebuild) runs the shared pipe
 Verify what you pulled:
 
 ```sh
-# The signing identity is the shared build workflow; the second flag ties it to this repo.
+# The signing identity is the shared build workflow; the last two flags tie it to this repo's main.
 cosign verify \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com \
   --certificate-identity-regexp '^https://github\.com/LotusWebAgency/docker-images-workflows/\.github/workflows/build-image\.yml@' \
   --certificate-github-workflow-repository LotusWebAgency/docker-images-deploy \
+  --certificate-github-workflow-ref refs/heads/main \
   lotuswebagency/deploy:latest
 ```
 
@@ -63,9 +64,9 @@ a fixed one.
 
 ## Known limits
 
-- **Root and the Docker CLI.** The image runs as root and ships the Docker CLI. A job that mounts
-  `/var/run/docker.sock`, or points `DOCKER_HOST` at a daemon, can do anything that daemon allows.
-  That is the same trade as `docker:cli`; grant it deliberately.
+- **Root and the Docker CLI.** The image runs as root and ships the Docker CLI. A mounted
+  `/var/run/docker.sock` is root on the host, and a `DOCKER_HOST` daemon gives the job whatever that
+  daemon allows. That is the same trade as `docker:cli`; grant it deliberately.
 - **Not covered by automated tests:** builds and compose runs against a real daemon (the tests check
   the CLI, the plugins and `docker compose config`), and the ssh and rsync round trip on
   `linux/arm64`. QEMU cannot run sshd's seccomp sandbox, so the arm64 sidecar is checked only up to

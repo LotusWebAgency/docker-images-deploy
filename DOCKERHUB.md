@@ -103,7 +103,8 @@ has the full table.
 cosign verify lotuswebagency/deploy:latest \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com \
   --certificate-identity-regexp '^https://github\.com/LotusWebAgency/docker-images-workflows/\.github/workflows/build-image\.yml@' \
-  --certificate-github-workflow-repository LotusWebAgency/docker-images-deploy
+  --certificate-github-workflow-repository LotusWebAgency/docker-images-deploy \
+  --certificate-github-workflow-ref refs/heads/main
 ```
 
 Issues and pull requests: [GitHub](https://github.com/LotusWebAgency/docker-images-deploy). Security reports:
