@@ -193,6 +193,26 @@ find . -exec stat -c '%a %F %n' {} + | sort
 SCRIPT
 SERVER_MANIFEST='cd /data && find . -type f -exec sha256sum {} + | sort -k2; find . -exec stat -c "%a %F %n" {} + | sort'
 
+# check runs these functions inside an `if`, where errexit is off: chain every step with &&.
+# Real Unix-socket forwarding attempts in both directions. An agent in the sidecar stands in for any
+# socket that the session user can reach.
+t_no_unix_forwarding() {
+    docker exec -d -u rsync dsrv-$$ ssh-agent -D -a /tmp/agent.sock &&
+        sleep 1 &&
+        grep -F 'no identities' <<<"$(docker exec -u rsync -e SSH_AUTH_SOCK=/tmp/agent.sock dsrv-$$ ssh-add -l 2>&1)" &&
+        client dsrv-$$ "$IMAGE" sh -c "$LOGIN"'
+        set -e
+        ssh -f -N -E /tmp/ssh.log -o BatchMode=yes -o ExitOnForwardFailure=yes -L /tmp/l.sock:/tmp/agent.sock rsync@127.0.0.1
+        out="$(SSH_AUTH_SOCK=/tmp/l.sock ssh-add -l 2>&1)" || true
+        echo "local forward answered: $out"
+        case "$out" in *"no identities"*) exit 1 ;; esac
+        sleep 1
+        grep -F "open failed" /tmp/ssh.log
+        rc=0
+        out="$(ssh -o BatchMode=yes -o ExitOnForwardFailure=yes -R /tmp/r.sock:/tmp/l.sock rsync@127.0.0.1 true 2>&1)" || rc=$?
+        echo "remote forward exit $rc: $out"
+        test "$rc" != 0 && echo "$out" | grep -F "remote port forwarding failed"'
+}
 t_server_user() { [ "$(docker exec dsrv-$$ id -u rsync):$(docker exec dsrv-$$ id -g rsync)" = "$RSYNC_TEST_UID:$RSYNC_TEST_UID" ]; }
 t_session_uid() { [ "$(client dsrv-$$ "$IMAGE" sh -c "$LOGIN"'; ssh -o BatchMode=yes rsync@127.0.0.1 id -u')" = "$RSYNC_TEST_UID" ]; }
 t_owner() { [ "$(docker exec dsrv-$$ sh -c 'find /data -exec stat -c "%u:%g" {} + | sort -u')" = "$RSYNC_TEST_UID:$RSYNC_TEST_UID" ]; }
@@ -222,7 +242,8 @@ t_sshd_config() {
     cfg="$(docker exec dsrv-$$ sshd -T)"
     grep -qix 'passwordauthentication no' <<<"$cfg" && grep -qix 'kbdinteractiveauthentication no' <<<"$cfg" &&
         grep -qix 'permitrootlogin no' <<<"$cfg" && grep -qix 'allowtcpforwarding no' <<<"$cfg" &&
-        grep -qix 'x11forwarding no' <<<"$cfg" && grep -qix 'allowusers rsync' <<<"$cfg" && grep -qix 'maxauthtries 3' <<<"$cfg"
+        grep -qix 'x11forwarding no' <<<"$cfg" && grep -qix 'disableforwarding yes' <<<"$cfg" &&
+        grep -qix 'allowusers rsync' <<<"$cfg" && grep -qix 'maxauthtries 3' <<<"$cfg"
 }
 t_sftp() {
     client dsrv-$$ "$IMAGE" sh -c "$LOGIN"'; echo sftp-ok > /tmp/up.txt
@@ -264,6 +285,7 @@ check "rsync --delete removes files that left the source" t_delete
 check "an untrusted key is rejected" t_untrusted_key
 check "sftp works over internal-sftp" t_sftp
 check "client mode with --read-only --cap-drop ALL syncs to the sidecar" t_readonly_client
+check "Unix-socket forwarding is refused, local and remote" t_no_unix_forwarding
 
 if [ "$TESTS" = smoke ]; then
     finish

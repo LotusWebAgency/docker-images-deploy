@@ -195,8 +195,11 @@ plus tmpfs for `/tmp` and `/root`; `tests.sh` runs an rsync over ssh that way.
 ## Security
 
 - Key-only ssh: password and keyboard-interactive authentication are off, root login is off,
-  `MaxAuthTries` is 3, `AllowUsers` lists only the session user, and TCP, X11 and agent forwarding are disabled. sftp is `internal-sftp`.
-  `tests.sh` reads the effective configuration with `sshd -T`.
+  `MaxAuthTries` is 3, `AllowUsers` lists only the session user, and all forwarding (TCP, Unix socket,
+  X11, agent, tunnel) is disabled. sftp is `internal-sftp`. `tests.sh` reads the effective configuration
+  with `sshd -T` and tries to forward a Unix socket.
+- Root writes the authorized keys outside the session user's home, so nothing the user puts there can
+  redirect a write.
 - No host keys are baked into the image, so containers never share one.
 - No setuid or setgid files. The login, network and namespace busybox applets (`nc`, `telnet`,
   `chroot`, `mount`, `unshare`, `nsenter`, `passwd`, `login` and similar) are removed. `ping` stays

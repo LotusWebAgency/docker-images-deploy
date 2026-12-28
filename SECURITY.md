@@ -49,8 +49,10 @@ a fixed one.
 - No setuid or setgid files; the tests check for them. The image has no host keys of its own: sshd's
   are generated when a sidecar starts, so two containers never share one.
 - `sshd` is key-only. Password and keyboard-interactive authentication and root login are off,
-  `MaxAuthTries` is 3, and TCP, X11 and agent forwarding are disabled. The tests read the effective
-  configuration with `sshd -T`.
+  `MaxAuthTries` is 3, and all forwarding (TCP, Unix socket, X11, agent, tunnel) is disabled. The
+  tests read the effective configuration with `sshd -T` and try to forward a Unix socket.
+- Authorized keys are installed in a root-owned directory outside the session user's home, and root
+  changes nothing inside that home. Host key symlinks that leave `/etc/ssh/keys` stop the start.
 - The sidecar runs with `--cap-drop ALL` plus `CHOWN`, `DAC_OVERRIDE`, `FOWNER`, `SETUID`, `SETGID`
   and `SYS_CHROOT`, and `no-new-privileges`. The client mode runs with `--read-only --cap-drop ALL`.
   [README](README.md#hardened-run) has the flags.
