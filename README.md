@@ -116,7 +116,8 @@ The volume's directory must already be writable by `RSYNC_UID`. The sidecar does
 does recursively chown `/home/<RSYNC_USER>` on every start, so do not mount data there.
 
 `RSYNC_GID` may name a group that already exists in the image: the user then gets that group as its
-primary group. `RSYNC_UID` must be unused; a taken UID stops the start.
+primary group. `RSYNC_UID` must be unused; a taken UID stops the start. An `RSYNC_USER` that already
+exists in the image needs `RSYNC_UID` and `RSYNC_GID` equal to its own, or the start stops.
 
 The session user has `/bin/sh` and the image's tools (`docker`, `curl`, `git`, `rsync`), inherited from
 `ssh-rsync`. `AllowUsers`, key-only auth and disabled forwarding limit who gets in, not what a key can do

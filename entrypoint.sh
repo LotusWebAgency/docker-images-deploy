@@ -21,6 +21,18 @@ fi
 # (no getent here: Wolfi's busybox has none, so /etc/group and /etc/passwd are read directly)
 # A GID that another group already holds (nonroot, users, ...) is reused as the primary group.
 # A UID already taken by another user is not: RSYNC_UID must be free.
+# A user that is already there (from the image, or from an earlier start of this container) is not
+# created again, so it must have the requested IDs.
+if grep -q "^${RSYNC_USER}:" /etc/passwd; then
+    user_uid="$(id -u "${RSYNC_USER}")"
+    user_gid="$(id -g "${RSYNC_USER}")"
+    if ! [ "${user_uid}" -eq "${RSYNC_UID}" ] || ! [ "${user_gid}" -eq "${RSYNC_GID}" ]; then
+        echo "ERROR: user '${RSYNC_USER}' already exists with UID ${user_uid} and GID ${user_gid}, not RSYNC_UID=${RSYNC_UID} and RSYNC_GID=${RSYNC_GID}." >&2
+        echo "Set RSYNC_UID and RSYNC_GID to match it, or choose another RSYNC_USER." >&2
+        exit 1
+    fi
+fi
+
 RSYNC_GROUP="${RSYNC_USER}"
 if ! grep -q "^${RSYNC_USER}:" /etc/group; then
     existing_group="$(sed -n "s/^\([^:]*\):[^:]*:${RSYNC_GID}:.*/\1/p" /etc/group | head -n 1)"

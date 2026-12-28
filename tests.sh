@@ -388,4 +388,30 @@ else
     not_ok "a host key placed in /etc/ssh next to a /etc/ssh/keys volume is used and the sidecar keeps running"
 fi
 
+# start_fails <name> <message> [docker-run-options...]: the sidecar exits non-zero and says why.
+start_fails() {
+    local name="$1" message="$2"
+    shift 2
+    docker run -d --label "$LABEL" --network none --name "$name" "${SIDECAR_OPTS[@]}" \
+        -e SSH_AUTHORIZED_KEYS="$PUBKEY" "$@" "$IMAGE" sshd >/dev/null
+    for _ in $(seq 1 60); do
+        [ "$(docker inspect --format '{{.State.Running}}' "$name")" = true ] || break
+        sleep 1
+    done
+    docker logs "$name" 2>&1 | tail -n 20
+    case "$(docker inspect --format '{{.State.Running}} {{.State.ExitCode}}' "$name")" in "false 0" | true*) return 1 ;; esac
+    grep -qF "$message" <<<"$(docker logs "$name" 2>&1)"
+}
+check "an existing RSYNC_USER with another UID fails with a clear message" \
+    start_fails duid-$$ "user 'nonroot' already exists with UID 65532 and GID 65532" -e RSYNC_USER=nonroot
+check "an existing RSYNC_USER with another GID fails with a clear message" \
+    start_fails dgidm-$$ "user 'nonroot' already exists with UID 65532 and GID 65532" \
+    -e RSYNC_USER=nonroot -e RSYNC_UID=65532 -e RSYNC_GID=1000
+t_existing_user() { [ "$(client dnon-$$ "$IMAGE" sh -c "$LOGIN"'; ssh -o BatchMode=yes nonroot@127.0.0.1 id -u')" = 65532 ]; }
+if sidecar dnon-$$ -e RSYNC_USER=nonroot -e RSYNC_UID=65532 -e RSYNC_GID=65532 -v "$HOSTKEYS:/etc/ssh/keys"; then
+    check "an existing RSYNC_USER with matching UID and GID is used" t_existing_user
+else
+    not_ok "an existing RSYNC_USER with matching UID and GID is used"
+fi
+
 finish
