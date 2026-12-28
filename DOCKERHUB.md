@@ -77,7 +77,9 @@ packages.
 | `SSH_PORT` | `22` | Port sshd listens on inside the container |
 
 Mount a volume at `/etc/ssh/keys` to keep the host keys across container restarts and recreation.
-The data directory must already be writable by `RSYNC_UID`.
+The data directory must already be writable by `RSYNC_UID`. Logins are checked against
+`SSH_AUTHORIZED_KEYS` only; `~/.ssh/authorized_keys` is not read. An `RSYNC_USER` that already exists in
+the image needs matching `RSYNC_UID` and `RSYNC_GID`.
 
 ## Coming from dementev/ssh-rsync
 

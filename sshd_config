@@ -26,7 +26,8 @@ MaxSessions 10
 
 # Key-only authentication
 PubkeyAuthentication yes
-AuthorizedKeysFile .ssh/authorized_keys
+# Written by entrypoint.sh from SSH_AUTHORIZED_KEYS; root-owned, outside the user's home
+AuthorizedKeysFile /etc/ssh/authorized_keys.d/%u
 
 # Disable all password-based auth
 PasswordAuthentication no
