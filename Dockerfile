@@ -2,7 +2,7 @@
 # The Wolfi digest is the family one (kit/wolfi-base.digest), refreshed by hand in release passes;
 # CI verifies its Chainguard signature before building on it. `apk upgrade` below still refreshes
 # packages on every rebuild.
-ARG WOLFI_IMAGE=cgr.dev/chainguard/wolfi-base:latest@sha256:a3d83c66a74e1b56efd55040a69a92e1f7b6d23176636e404379be291b7902f2
+ARG WOLFI_IMAGE=cgr.dev/chainguard/wolfi-base:latest@sha256:0832f44406b8c9adac5783a829e2cae1daa7a7f32f56e61135f13151995385fc
 FROM ${WOLFI_IMAGE}
 
 # Every tool is a Wolfi package; nothing is compiled here. docker-cli-buildx and docker-compose
