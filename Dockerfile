@@ -7,7 +7,8 @@ FROM ${WOLFI_IMAGE}
 
 # Every tool is a Wolfi package; nothing is compiled here. docker-cli-buildx and docker-compose
 # install their CLI plugins under /usr/libexec/docker/cli-plugins. openssh-keyscan and
-# openssh-keygen are separate Wolfi packages (ssh-keyscan is what the CI pattern needs).
+# openssh-keygen are separate Wolfi packages (ssh-keyscan is what the CI pattern needs). libstdc++
+# is for the node that the GitHub Actions runner mounts into job containers to run JavaScript actions.
 RUN apk upgrade --no-cache \
     && apk add --no-cache \
         bash \
@@ -19,6 +20,7 @@ RUN apk upgrade --no-cache \
         docker-compose \
         git \
         jq \
+        libstdc++ \
         openssh-client \
         openssh-keygen \
         openssh-keyscan \

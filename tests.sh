@@ -70,6 +70,10 @@ check "bash" tool bash -c 'echo "${BASH_VERSION:?}"'
 check "tzdata resolves Asia/Bangkok" tool sh -c 'test "$(TZ=Asia/Bangkok date +%z)" = +0700'
 check "ca-certificates bundle is installed" tool sh -c 'test -s /etc/ssl/certs/ca-certificates.crt'
 check "tini" tool tini --version
+# The GitHub Actions runner mounts its own node into a job container to run JavaScript actions
+# (actions/checkout and the rest); that binary loads both libraries.
+check "libstdc++ and libgcc_s for the runner's node (JavaScript actions)" \
+    tool sh -c 'test -e /usr/lib/libstdc++.so.6 && test -e /usr/lib/libgcc_s.so.1'
 
 check "runs as root with a shell as the default command" bash -c '
     test "$(docker inspect --format "{{json .Config.Cmd}}" "$1")" = "[\"sh\"]" &&

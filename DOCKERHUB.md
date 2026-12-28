@@ -13,6 +13,8 @@ It replaces `dementev/ssh-rsync`.
   `jq`, `yq`, `crane`, `git`, `bash`, tzdata and CA certificates, all Wolfi packages.
 - **Drop-in for GitLab CI.** The `ssh-keyscan` and `rsync -avP --delete` pattern works as it did on
   `dementev/ssh-rsync`; `sh -c`, entrypoint overrides, stdin scripts and `docker exec` are tested.
+- **Works in GitHub Actions jobs.** `libstdc++` is included, so JavaScript actions such as
+  `actions/checkout` run inside the container.
 - **A sidecar when you need one.** `deploy sshd` keeps `ssh-rsync`'s environment contract
   (`SSH_AUTHORIZED_KEYS`, `RSYNC_USER`, `RSYNC_UID`, `RSYNC_GID`, `SSH_PORT`) and its host-key volume.
 - **Hardened.** No setuid bits, key-only sshd, no host keys baked in. The client mode is tested with

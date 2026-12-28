@@ -48,6 +48,7 @@ Every tool is a Wolfi package. Nothing is compiled in this repository.
 | `curl`, `jq`, `yq`, `crane`, `git`, `bash` | `yq` is the Go one (mikefarah). `crane` copies and inspects registry images without a daemon. |
 | `tzdata`, `ca-certificates` | `TZ=Asia/Bangkok` works; HTTPS verifies. |
 | `tini` | PID 1 of `deploy sshd`. |
+| `libstdc++` | For the Node.js that the GitHub Actions runner mounts into job containers, so JavaScript actions such as `actions/checkout` run. |
 | busybox | `sh`, `su`, `setpriv`, `ping`, `adduser`, `tar`, `find` and the other everyday applets. |
 
 The base is the family's digest-pinned Wolfi image, so the shell is busybox `ash`. Add what you
@@ -261,7 +262,7 @@ containers that share their network namespace, so no Docker network is created.
 
 | Group | Checks |
 |---|---|
-| Tools | Each tool's version and a working call; `docker buildx version`, `docker compose version`, `docker compose config`; tzdata and CA bundle; the version-command output. |
+| Tools | Each tool's version and a working call; `docker buildx version`, `docker compose version`, `docker compose config`; tzdata and CA bundle; `libstdc++`; the version-command output. |
 | Image | Root, default `sh`, exposed port and env defaults, the kit-ref label, no setuid files, no baked host keys, hardened applets. |
 | Client mode | Tools, jq, yq, git and a local rsync under `--read-only --cap-drop ALL`. |
 | CI usage | `sh -c`, `--entrypoint sh`, a script on stdin, a `-t` container with `docker exec`, `ping`. |
